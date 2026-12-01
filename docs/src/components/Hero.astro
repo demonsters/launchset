@@ -6,6 +6,10 @@
  * each target is stamped, built and marked, and the trails meet again at the release tag. The
  * trail colours are the logo's exhaust trails. Wide screens get it left to right, narrow screens
  * top to bottom.
+ *
+ * At the stamp station each lane shows what was written into it: the same version on all four,
+ * and on the two store apps the same build number (all targets in a run share it by default, see
+ * guides/build-numbers). That shared number is the point for teams shipping several apps.
  */
 // Starlight gives the page title this id (its PAGE_TITLE_ID); the skip link and TOC point at it.
 const PAGE_TITLE_ID = "_top";
@@ -15,12 +19,15 @@ const { title = data.title, tagline, actions = [] } = data.hero ?? {};
 const titleLines = title.split(/(?<=\.)\s+/);
 
 const version = "1.5.0";
+// The same number as the plan on the homepage (Home.astro, step 3).
+const buildNumber = "217175105";
 const lanes = [
-  { name: "api", color: "var(--ls-sky)" },
-  { name: "android", color: "var(--ls-flame)" },
-  { name: "ios", color: "var(--ls-violet)" },
-  { name: "web", color: "var(--ls-hull)" },
+  { name: "api", color: "var(--ls-sky)", store: false },
+  { name: "android", color: "var(--ls-flame)", store: true },
+  { name: "ios", color: "var(--ls-violet)", store: true },
+  { name: "web", color: "var(--ls-hull)", store: false },
 ];
+const stamped = (store: boolean) => (store ? `${version} (${buildNumber})` : version);
 
 // Animation timing, in seconds. The trails draw at a constant speed, so a station at a given
 // fraction of the path lights up at that fraction of the draw time.
@@ -61,7 +68,7 @@ const narrowFrac = (y: number) => (y - N.sy) / (N.ey - N.sy);
   <div class="ls-hero__intro">
     <a class="ls-hero__eyebrow" href="#open-source">
       <span class="ls-hero__dot" aria-hidden="true"></span>
-      GitHub and GitLab · Open source, MIT
+      Free and MIT · GitHub and GitLab · Nothing to host
     </a>
     <h1 id={PAGE_TITLE_ID} class="ls-hero__title">
       {titleLines.map((line) => <span>{line}</span>)}
@@ -82,21 +89,17 @@ const narrowFrac = (y: number) => (y - N.sy) / (N.ey - N.sy);
           }
         </div>
         <div class="ls-command">
-          <code>npx launchset init</code>
-          <button type="button" class="ls-command__copy" data-copy="npx launchset init">
+          <code>npx launchset init --detect</code>
+          <button type="button" class="ls-command__copy" data-copy="npx launchset init --detect">
             Copy
           </button>
         </div>
+        <p class="ls-command__note">Shows what it would set up in your repo, and writes nothing.</p>
       </div>
     </div>
   </div>
 
   <figure class="ls-flight">
-    <figcaption class="sr-only">
-      Merging the release PR for version {version} starts one build per target: api, android, ios
-      and web. Each one is stamped with the version, built by your own steps and marked with a git
-      tag. When every target is marked, launchset tags v{version} and publishes the GitHub Release.
-    </figcaption>
 
     <svg class="ls-flight__wide" viewBox={`0 0 ${W.width} ${W.height}`} aria-hidden="true">
       {
@@ -115,6 +118,7 @@ const narrowFrac = (y: number) => (y - N.sy) / (N.ey - N.sy);
               <path class="ls-flight__trail" d={widePath(y)} pathLength="1" style={`--delay: ${at(i, 0)}`} />
               <text class="ls-flight__target" x={W.fanEnd + 14} y={y - 14}>{lane.name}</text>
               <circle class="ls-flight__stop ls-flight__stop--stamp" cx={wideStations[0].x} cy={y} r="5" style={`--delay: ${at(i, wideFrac(wideStations[0].x))}`} />
+              <text class="ls-flight__stop ls-flight__stamped" x={wideStations[0].x} y={y + 26} text-anchor="middle" style={`--delay: ${at(i, wideFrac(wideStations[0].x))}`}>{stamped(lane.store)}</text>
               <circle class="ls-flight__stop ls-flight__stop--build" cx={wideStations[1].x} cy={y} r="7" style={`--delay: ${at(i, wideFrac(wideStations[1].x))}`} />
               <g class="ls-flight__stop" style={`--delay: ${at(i, wideFrac(wideStations[2].x))}`}>
                 <circle class="ls-flight__mark" cx={wideStations[2].x} cy={y} r="8" />
@@ -154,6 +158,7 @@ const narrowFrac = (y: number) => (y - N.sy) / (N.ey - N.sy);
               <path class="ls-flight__trail" d={narrowPath(x)} pathLength="1" style={`--delay: ${at(i, 0)}`} />
               <text class="ls-flight__target ls-flight__target--halo" x={x} y={N.fanEnd + 30} text-anchor="middle">{lane.name}</text>
               <circle class="ls-flight__stop ls-flight__stop--stamp" cx={x} cy={narrowStations[0].y} r="5" style={`--delay: ${at(i, narrowFrac(narrowStations[0].y))}`} />
+              <text class="ls-flight__stop ls-flight__stamped ls-flight__stamped--halo" x={x} y={narrowStations[0].y - 14} text-anchor="middle" style={`--delay: ${at(i, narrowFrac(narrowStations[0].y))}`}>{version}</text>
               <circle class="ls-flight__stop ls-flight__stop--build" cx={x} cy={narrowStations[1].y} r="7" style={`--delay: ${at(i, narrowFrac(narrowStations[1].y))}`} />
               <g class="ls-flight__stop" style={`--delay: ${at(i, narrowFrac(narrowStations[2].y))}`}>
                 <circle class="ls-flight__mark" cx={x} cy={narrowStations[2].y} r="8" />
@@ -174,6 +179,16 @@ const narrowFrac = (y: number) => (y - N.sy) / (N.ey - N.sy);
         <text class="ls-flight__sub" x={N.cx} y={N.ey + 68} text-anchor="middle">GitHub Release</text>
       </g>
     </svg>
+
+    <figcaption class="ls-flight__caption">
+      <span>One merge, one version: <code>{version}</code> in every app, and one build number for both stores.</span>
+      <span class="sr-only">
+        Merging the release PR for version {version} starts one build per target: api, android, ios
+        and web. Each one is stamped with the version (the Android and iOS apps also with build
+        number {buildNumber}), built by your own steps and marked with a git tag. When every target
+        is marked, launchset tags v{version} and publishes the GitHub Release.
+      </span>
+    </figcaption>
   </figure>
 </section>
 
@@ -336,6 +351,16 @@ const narrowFrac = (y: number) => (y - N.sy) / (N.ey - N.sy);
     border-radius: 0.75rem;
     background: rgb(11 18 32 / 0.6);
   }
+  @media (max-width: 30rem) {
+    .ls-hero .ls-command code {
+      font-size: 0.78rem;
+    }
+  }
+  .ls-command__note {
+    margin: 0;
+    font-size: 0.8125rem;
+    color: var(--ls-nozzle);
+  }
   .ls-command code {
     min-width: 0;
     font-family: var(--__sl-font-mono);
@@ -442,6 +467,33 @@ const narrowFrac = (y: number) => (y - N.sy) / (N.ey - N.sy);
     stroke-width: 2.25;
     stroke-linecap: round;
     stroke-linejoin: round;
+  }
+  .ls-flight__stamped {
+    fill: var(--ls-hull);
+    font-family: var(--__sl-font-mono) !important;
+    font-size: 12.5px !important;
+    font-weight: 600;
+  }
+  .ls-flight__stamped--halo {
+    paint-order: stroke;
+    stroke: #172133;
+    stroke-width: 6px;
+    stroke-linejoin: round;
+  }
+  .ls-flight__caption {
+    margin: clamp(0.75rem, 2vw, 1.25rem) 0 0;
+    text-align: center;
+    font-family: var(--ls-font-display);
+    font-size: clamp(0.95rem, 1.6vw, 1.0625rem);
+    font-weight: 600;
+    color: #cbd5e1;
+  }
+  .ls-flight__caption code {
+    font-family: var(--__sl-font-mono);
+    font-size: 0.9em;
+    color: var(--ls-hull);
+    background: none;
+    padding: 0;
   }
   .ls-flight__tag {
     fill: var(--ls-nozzle);

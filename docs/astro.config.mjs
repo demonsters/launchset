@@ -51,6 +51,17 @@ export default defineConfig({
         Hero: "./src/components/Hero.astro",
         Header: "./src/components/Header.astro",
       },
+      // A frame of the homepage hero, for link previews (1200×630).
+      head: [
+        { tag: "meta", attrs: { property: "og:image", content: `${site}${base}/og.png` } },
+        { tag: "meta", attrs: { property: "og:image:width", content: "1200" } },
+        { tag: "meta", attrs: { property: "og:image:height", content: "630" } },
+        {
+          tag: "meta",
+          attrs: { property: "og:image:alt", content: "launchset: One version. Every app." },
+        },
+        { tag: "meta", attrs: { name: "twitter:image", content: `${site}${base}/og.png` } },
+      ],
       social: [
         { icon: "github", label: "GitHub", href: "https://github.com/demonsters/launchset" },
       ],
