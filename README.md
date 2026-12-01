@@ -6,7 +6,11 @@
 
 <p align="center"><a href="https://demonsters.github.io/launchset/">Documentation</a> · <a href="https://demonsters.github.io/launchset/getting-started/">Getting started</a> · <a href="https://demonsters.github.io/launchset/concepts/">How it works</a> · <a href="https://demonsters.github.io/launchset/reference/cli/">CLI reference</a></p>
 
-You have one repo that ships an API image, a web app and an Android and iOS app, and they all carry the same version. launchset gives that repo a Changesets-style release flow. Every PR adds a changeset, launchset keeps a release PR open, and merging it releases every target at the same version, each with a fresh build number.
+<p align="center"><img src="https://demonsters.github.io/launchset/og.png" alt="The release PR for v1.5.0 is merged. Four lanes, api, android, ios and web, are each stamped with 1.5.0 (the Android and iOS apps with the same build number, 217175105), built and marked, and meet again at the v1.5.0 GitHub Release." width="720"></p>
+
+You have one repo that ships an API image, a web app and an Android and iOS app, and they should all carry the same version. That's how most client projects at an agency look, and keeping those versions and build numbers in step by hand, project after project, is the chore launchset takes over.
+
+launchset gives the repo a Changesets-style release flow. Every PR adds a changeset, launchset keeps a release PR open, and merging it releases every target at the same version. The Android and iOS apps also get the same fresh build number, by default higher than any before it on every branch, so the stores don't reject an upload for reusing a `versionCode` or `CFBundleVersion`.
 
 launchset builds nothing itself. It decides what to release, writes the version and build number into each target's files, and records what shipped as git tags and a GitHub Release. Your own steps do the building and uploading: `docker build`, Gradle, fastlane, Xcode, `npm publish`.
 
@@ -16,7 +20,8 @@ It runs on GitHub Actions and on GitLab CI (GitLab.com and self-managed 18.2+).
 
 **Use launchset when:**
 
-- one repo ships several things that share one version: Docker images, a web app, native or cross-platform mobile apps;
+- one repo ships several things that share one version: Docker images, a web app, native or cross-platform mobile apps, or two apps that release together;
+- you build for clients and want every project to release the same way, with a changelog they can read;
 - you want store builds with a version and a unique, always increasing build number, without committing build numbers;
 - you want a changelog and a release PR instead of tagging by hand.
 
@@ -24,7 +29,10 @@ It runs on GitHub Actions and on GitLab CI (GitLab.com and self-managed 18.2+).
 
 - you publish npm packages that each have their own version. That's what [Changesets](https://github.com/changesets/changesets) is for. launchset can [run alongside it](https://demonsters.github.io/launchset/guides/with-changesets/) when a repo has both;
 - each app in the repo has its own version and release schedule;
-- you want one tool that also builds, signs and uploads. launchset hands that to your own steps (see [store pipelines](https://demonsters.github.io/launchset/store-pipelines/) for fastlane and Gradle recipes).
+- you want one tool that also builds, signs and uploads. launchset hands that to your own steps (see [store pipelines](https://demonsters.github.io/launchset/store-pipelines/) for fastlane and Gradle recipes);
+- your builds run somewhere other than GitHub Actions or GitLab CI, such as Bitrise, Codemagic or Xcode Cloud.
+
+Feature by feature against Changesets, release-please, semantic-release, Tramline, Runway and Expo EAS: [Compared to other tools](https://demonsters.github.io/launchset/comparison/).
 
 ## How it works
 
@@ -97,6 +105,13 @@ design/     the spec and the design decisions
 
 The design is in [`design/SPEC.md`](https://github.com/demonsters/launchset/blob/main/design/SPEC.md) and [`design/DECISIONS.md`](https://github.com/demonsters/launchset/blob/main/design/DECISIONS.md).
 
-## License
+## Who makes launchset
 
-[MIT](https://github.com/demonsters/launchset/blob/main/LICENSE). Built and used at [De Monsters](https://demonsters.nl).
+We're [De Monsters](https://demonsters.nl), an agency. We built launchset for our own client projects, and we release them with it.
+
+- **Free and [MIT](https://github.com/demonsters/launchset/blob/main/LICENSE).** All of it: the CLI, the GitHub Action, the agent skills and the docs. There's no paid tier and no account.
+- **Nothing to host.** A CLI and a CI action. Its state is git tags in your own repo, so there's no service or database.
+- **New.** 1.0 shipped on 18 November 2026; every change since is in the [changelog](https://github.com/demonsters/launchset/blob/main/CHANGELOG.md). Expo, Flutter and prerelease branches are still marked experimental.
+- **What it doesn't do:** build, sign or upload; give apps in one repo their own versions; run outside GitHub Actions and GitLab CI.
+
+Questions and ideas go in [Discussions](https://github.com/demonsters/launchset/discussions), bugs in [issues](https://github.com/demonsters/launchset/issues/new/choose). Pull requests are welcome.

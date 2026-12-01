@@ -7,9 +7,14 @@
  * trail colours are the logo's exhaust trails. Wide screens get it left to right, narrow screens
  * top to bottom.
  *
- * At the stamp station each lane shows what was written into it: the same version on all four,
- * and on the two store apps the same build number (all targets in a run share it by default, see
- * guides/build-numbers). That shared number is the point for teams shipping several apps.
+ * It opens on the problem: four apps, each on its own version and build number, scattered around
+ * the stamp column of faint lanes. Then the release PR is merged, the trails draw, and as each
+ * trail reaches the stamp column its old version slides out and 1.5.0 snaps into line, with the
+ * same build number on both store apps (all targets in a run share it by default, see
+ * guides/build-numbers). Once all four are in line, the column lights up. That shared version
+ * and number is the point for teams shipping several apps.
+ *
+ * Without motion (prefers-reduced-motion) only the end state is shown.
  */
 // Starlight gives the page title this id (its PAGE_TITLE_ID); the skip link and TOC point at it.
 const PAGE_TITLE_ID = "_top";
@@ -21,21 +26,26 @@ const titleLines = title.split(/(?<=\.)\s+/);
 const version = "1.5.0";
 // The same number as the plan on the homepage (Home.astro, step 3).
 const buildNumber = "217175105";
+// `before` is what each app was on before the release, out of step on purpose; `dx`/`dy` scatter
+// it around the stamp column (wide/narrow).
 const lanes = [
-  { name: "api", color: "var(--ls-sky)", store: false },
-  { name: "android", color: "var(--ls-flame)", store: true },
-  { name: "ios", color: "var(--ls-violet)", store: true },
-  { name: "web", color: "var(--ls-hull)", store: false },
+  { name: "api", color: "var(--ls-sky)", store: false, before: "1.4.2", dx: -24, dy: -9 },
+  { name: "android", color: "var(--ls-flame)", store: true, before: "1.4.0 (41)", dx: 20, dy: 7 },
+  { name: "ios", color: "var(--ls-violet)", store: true, before: "1.3.9 (57)", dx: -12, dy: -4 },
+  { name: "web", color: "var(--ls-hull)", store: false, before: "1.4.1", dx: 28, dy: 10 },
 ];
 const stamped = (store: boolean) => (store ? `${version} (${buildNumber})` : version);
 
-// Animation timing, in seconds. The trails draw at a constant speed, so a station at a given
+// Animation timing, in seconds. The scattered versions show for `merge` seconds before the
+// release PR is merged. The trails then draw at a constant speed, so a station at a given
 // fraction of the path lights up at that fraction of the draw time.
+const merge = 1.4;
 const draw = 1.6;
 const stagger = 0.12;
-const at = (lane: number, fraction: number) =>
-  `${(0.25 + lane * stagger + fraction * draw).toFixed(2)}s`;
+const time = (lane: number, fraction: number) => merge + lane * stagger + fraction * draw;
+const at = (lane: number, fraction: number) => `${time(lane, fraction).toFixed(2)}s`;
 const done = at(lanes.length - 1, 1);
+const merged = `${(merge - 0.2).toFixed(2)}s`;
 
 // Wide: left to right.
 const W = { width: 1180, height: 372, sx: 150, ex: 1030, cy: 206, fanEnd: 280, laneEnd: 900 };
@@ -49,6 +59,7 @@ const widePath = (y: number) =>
   `M${W.sx} ${W.cy} C${W.sx + 60} ${W.cy} ${W.fanEnd - 60} ${y} ${W.fanEnd} ${y} ` +
   `L${W.laneEnd} ${y} C${W.laneEnd + 60} ${y} ${W.ex - 60} ${W.cy} ${W.ex} ${W.cy}`;
 const wideFrac = (x: number) => (x - W.sx) / (W.ex - W.sx);
+const wideAligned = `${(time(lanes.length - 1, wideFrac(wideStations[0].x)) + 0.25).toFixed(2)}s`;
 
 // Narrow: top to bottom.
 const N = { width: 360, height: 640, cx: 180, sy: 84, ey: 548, fanEnd: 168, laneEnd: 466 };
@@ -62,6 +73,7 @@ const narrowPath = (x: number) =>
   `M${N.cx} ${N.sy} C${N.cx} ${N.sy + 44} ${x} ${N.fanEnd - 44} ${x} ${N.fanEnd} ` +
   `L${x} ${N.laneEnd} C${x} ${N.laneEnd + 44} ${N.cx} ${N.ey - 44} ${N.cx} ${N.ey}`;
 const narrowFrac = (y: number) => (y - N.sy) / (N.ey - N.sy);
+const narrowAligned = `${(time(lanes.length - 1, narrowFrac(narrowStations[0].y)) + 0.25).toFixed(2)}s`;
 ---
 
 <section class="ls-hero not-content" aria-labelledby={PAGE_TITLE_ID}>
@@ -103,8 +115,8 @@ const narrowFrac = (y: number) => (y - N.sy) / (N.ey - N.sy);
 
     <svg class="ls-flight__wide" viewBox={`0 0 ${W.width} ${W.height}`} aria-hidden="true">
       {
-        wideStations.map((s) => (
-          <g class="ls-flight__station">
+        wideStations.map((s, n) => (
+          <g class:list={["ls-flight__station", { "ls-flight__station--align": n === 0 }]} style={`--delay: ${wideAligned}`}>
             <line x1={s.x} x2={s.x} y1={48} y2={W.height - 16} />
             <text x={s.x} y={30} text-anchor="middle">{s.label}</text>
           </g>
@@ -115,10 +127,12 @@ const narrowFrac = (y: number) => (y - N.sy) / (N.ey - N.sy);
           const y = wideY(i);
           return (
             <g class="ls-flight__lane" style={`--lane: ${lane.color}`}>
+              <path class="ls-flight__ghost" d={widePath(y)} />
               <path class="ls-flight__trail" d={widePath(y)} pathLength="1" style={`--delay: ${at(i, 0)}`} />
               <text class="ls-flight__target" x={W.fanEnd + 14} y={y - 14}>{lane.name}</text>
+              <text class="ls-flight__before" x={wideStations[0].x + lane.dx} y={y + 26} text-anchor="middle" style={`--delay: ${at(i, wideFrac(wideStations[0].x))}; --dx: ${-lane.dx}px; --dy: 0px`}>{lane.before}</text>
               <circle class="ls-flight__stop ls-flight__stop--stamp" cx={wideStations[0].x} cy={y} r="5" style={`--delay: ${at(i, wideFrac(wideStations[0].x))}`} />
-              <text class="ls-flight__stop ls-flight__stamped" x={wideStations[0].x} y={y + 26} text-anchor="middle" style={`--delay: ${at(i, wideFrac(wideStations[0].x))}`}>{stamped(lane.store)}</text>
+              <text class="ls-flight__stamped" x={wideStations[0].x} y={y + 26} text-anchor="middle" style={`--delay: ${at(i, wideFrac(wideStations[0].x))}`}>{stamped(lane.store)}</text>
               <circle class="ls-flight__stop ls-flight__stop--build" cx={wideStations[1].x} cy={y} r="7" style={`--delay: ${at(i, wideFrac(wideStations[1].x))}`} />
               <g class="ls-flight__stop" style={`--delay: ${at(i, wideFrac(wideStations[2].x))}`}>
                 <circle class="ls-flight__mark" cx={wideStations[2].x} cy={y} r="8" />
@@ -129,7 +143,8 @@ const narrowFrac = (y: number) => (y - N.sy) / (N.ey - N.sy);
           );
         })
       }
-      <g class="ls-flight__node">
+      <g class="ls-flight__node ls-flight__node--start" style={`--delay: ${merged}`}>
+        <circle class="ls-flight__pulse" cx={W.sx} cy={W.cy} r="15" />
         <circle cx={W.sx} cy={W.cy} r="15" />
         <text class="ls-flight__label" x={W.sx - 26} y={W.cy - 4} text-anchor="end">Release v{version}</text>
         <text class="ls-flight__sub" x={W.sx - 26} y={W.cy + 16} text-anchor="end">merged</text>
@@ -143,8 +158,8 @@ const narrowFrac = (y: number) => (y - N.sy) / (N.ey - N.sy);
 
     <svg class="ls-flight__narrow" viewBox={`0 0 ${N.width} ${N.height}`} aria-hidden="true">
       {
-        narrowStations.map((s) => (
-          <g class="ls-flight__station">
+        narrowStations.map((s, n) => (
+          <g class:list={["ls-flight__station", { "ls-flight__station--align": n === 0 }]} style={`--delay: ${narrowAligned}`}>
             <line x1={70} x2={N.width - 20} y1={s.y} y2={s.y} />
             <text x={14} y={s.y + 5}>{s.label}</text>
           </g>
@@ -155,10 +170,12 @@ const narrowFrac = (y: number) => (y - N.sy) / (N.ey - N.sy);
           const x = narrowX(i);
           return (
             <g class="ls-flight__lane" style={`--lane: ${lane.color}`}>
+              <path class="ls-flight__ghost" d={narrowPath(x)} />
               <path class="ls-flight__trail" d={narrowPath(x)} pathLength="1" style={`--delay: ${at(i, 0)}`} />
               <text class="ls-flight__target ls-flight__target--halo" x={x} y={N.fanEnd + 30} text-anchor="middle">{lane.name}</text>
+              <text class="ls-flight__before ls-flight__stamped--halo" x={x} y={narrowStations[0].y - 14 + lane.dy} text-anchor="middle" style={`--delay: ${at(i, narrowFrac(narrowStations[0].y))}; --dx: 0px; --dy: ${-lane.dy}px`}>{lane.before.split(" ")[0]}</text>
               <circle class="ls-flight__stop ls-flight__stop--stamp" cx={x} cy={narrowStations[0].y} r="5" style={`--delay: ${at(i, narrowFrac(narrowStations[0].y))}`} />
-              <text class="ls-flight__stop ls-flight__stamped ls-flight__stamped--halo" x={x} y={narrowStations[0].y - 14} text-anchor="middle" style={`--delay: ${at(i, narrowFrac(narrowStations[0].y))}`}>{version}</text>
+              <text class="ls-flight__stamped ls-flight__stamped--halo" x={x} y={narrowStations[0].y - 14} text-anchor="middle" style={`--delay: ${at(i, narrowFrac(narrowStations[0].y))}`}>{version}</text>
               <circle class="ls-flight__stop ls-flight__stop--build" cx={x} cy={narrowStations[1].y} r="7" style={`--delay: ${at(i, narrowFrac(narrowStations[1].y))}`} />
               <g class="ls-flight__stop" style={`--delay: ${at(i, narrowFrac(narrowStations[2].y))}`}>
                 <circle class="ls-flight__mark" cx={x} cy={narrowStations[2].y} r="8" />
@@ -168,7 +185,8 @@ const narrowFrac = (y: number) => (y - N.sy) / (N.ey - N.sy);
           );
         })
       }
-      <g class="ls-flight__node">
+      <g class="ls-flight__node ls-flight__node--start" style={`--delay: ${merged}`}>
+        <circle class="ls-flight__pulse" cx={N.cx} cy={N.sy} r="15" />
         <circle cx={N.cx} cy={N.sy} r="15" />
         <text class="ls-flight__label" x={N.cx} y={N.sy - 46} text-anchor="middle">Release v{version}</text>
         <text class="ls-flight__sub" x={N.cx} y={N.sy - 26} text-anchor="middle">merged</text>
@@ -181,18 +199,34 @@ const narrowFrac = (y: number) => (y - N.sy) / (N.ey - N.sy);
     </svg>
 
     <figcaption class="ls-flight__caption">
-      <span>One merge, one version: <code>{version}</code> in every app, and one build number for both stores.</span>
+      <span>
+        Four apps, four versions. After one merge: <code>{version}</code> in every app, and one build
+        number for both stores.
+      </span>
       <span class="sr-only">
-        Merging the release PR for version {version} starts one build per target: api, android, ios
-        and web. Each one is stamped with the version (the Android and iOS apps also with build
-        number {buildNumber}), built by your own steps and marked with a git tag. When every target
-        is marked, launchset tags v{version} and publishes the GitHub Release.
+        Before the release, the four apps are out of step: api on 1.4.2, android on 1.4.0 build 41,
+        ios on 1.3.9 build 57 and web on 1.4.1. Merging the release PR for version {version} starts
+        one build per target. Each one is stamped with {version} (the Android and iOS apps also with
+        the same build number, {buildNumber}), built by your own steps and marked with a git tag.
+        When every target is marked, launchset tags v{version} and publishes the GitHub Release.
       </span>
     </figcaption>
+    <button type="button" class="ls-flight__replay" data-replay>Replay</button>
   </figure>
 </section>
 
 <script>
+  // Restart every animation in the diagram.
+  for (const button of document.querySelectorAll<HTMLButtonElement>("[data-replay]")) {
+    button.addEventListener("click", () => {
+      const figure = button.closest("figure");
+      for (const animation of figure?.getAnimations({ subtree: true }) ?? []) {
+        animation.cancel();
+        animation.play();
+      }
+    });
+  }
+
   for (const button of document.querySelectorAll<HTMLButtonElement>("[data-copy]")) {
     button.addEventListener("click", async () => {
       try {
@@ -432,6 +466,13 @@ const narrowFrac = (y: number) => (y - N.sy) / (N.ey - N.sy);
     font-family: var(--ls-font-display);
   }
 
+  .ls-flight__ghost {
+    fill: none;
+    stroke: var(--lane);
+    stroke-width: 6;
+    stroke-linecap: round;
+    opacity: 0.14;
+  }
   .ls-flight__trail {
     fill: none;
     stroke: var(--lane);
@@ -474,6 +515,12 @@ const narrowFrac = (y: number) => (y - N.sy) / (N.ey - N.sy);
     font-size: 12.5px !important;
     font-weight: 600;
   }
+  .ls-flight__before {
+    display: none;
+    fill: var(--ls-nozzle);
+    font-family: var(--__sl-font-mono) !important;
+    font-size: 12.5px !important;
+  }
   .ls-flight__stamped--halo {
     paint-order: stroke;
     stroke: #172133;
@@ -495,6 +542,30 @@ const narrowFrac = (y: number) => (y - N.sy) / (N.ey - N.sy);
     background: none;
     padding: 0;
   }
+  .ls-flight__replay {
+    display: none;
+    position: absolute;
+    inset-block-start: clamp(1rem, 2.5vw, 1.5rem);
+    inset-inline-end: clamp(0.75rem, 2vw, 1.25rem);
+    min-height: 2rem;
+    padding: 0 0.75rem;
+    border: 1px solid var(--panel-line);
+    border-radius: 0.5rem;
+    background: rgb(11 18 32 / 0.6);
+    color: var(--ls-nozzle);
+    font: inherit;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .ls-flight__replay:hover {
+    color: var(--ls-hull);
+    border-color: var(--ls-nozzle);
+  }
+  .ls-flight__replay:focus-visible {
+    outline: 2px solid var(--ls-flame);
+    outline-offset: 3px;
+  }
   .ls-flight__tag {
     fill: var(--ls-nozzle);
     font-family: var(--__sl-font-mono) !important;
@@ -506,6 +577,10 @@ const narrowFrac = (y: number) => (y - N.sy) / (N.ey - N.sy);
     fill: var(--ls-night);
     stroke: var(--ls-sky);
     stroke-width: 5;
+  }
+  .ls-flight__node .ls-flight__pulse {
+    fill: none;
+    stroke-width: 3;
   }
   .ls-flight__label {
     fill: var(--ls-hull);
@@ -523,11 +598,29 @@ const narrowFrac = (y: number) => (y - N.sy) / (N.ey - N.sy);
     font-size: 13px !important;
   }
 
+  /* Without motion, the stamp column is shown lit, as at the end of the animation. */
+  .ls-flight__station--align line {
+    stroke: var(--ls-sky);
+    stroke-width: 1.5;
+    stroke-opacity: 0.6;
+  }
+  .ls-flight__station--align text {
+    fill: var(--ls-sky);
+  }
+
   /*
-   * The one moment of motion on the page: on load the trails draw from the merged PR to the
-   * release tag, and each stop lights up as its trail passes it.
+   * The one moment of motion on the page. On load the apps sit on their old, scattered versions;
+   * the release PR is merged, the trails draw to the release tag, each stop lights up as its
+   * trail passes it, and at the stamp column the old version gives way to the new one.
    */
   @media (prefers-reduced-motion: no-preference) {
+    .ls-flight {
+      position: relative;
+    }
+    .ls-flight__replay {
+      display: inline-flex;
+      align-items: center;
+    }
     .ls-flight__trail {
       stroke-dasharray: 1 1;
       stroke-dashoffset: 1;
@@ -537,6 +630,70 @@ const narrowFrac = (y: number) => (y - N.sy) / (N.ey - N.sy);
     .ls-flight__node--end {
       opacity: 0;
       animation: ls-appear 280ms ease-out var(--delay) forwards;
+    }
+    .ls-flight__before {
+      display: inline;
+      animation: ls-leave 360ms ease-in var(--delay) forwards;
+    }
+    .ls-flight__stamped {
+      opacity: 0;
+      transform-box: fill-box;
+      transform-origin: center;
+      animation: ls-pop 420ms cubic-bezier(0.2, 0.9, 0.3, 1.3) calc(var(--delay) + 120ms) forwards;
+    }
+    .ls-flight__station--align line {
+      stroke: var(--panel-line);
+      stroke-width: 1;
+      stroke-opacity: 1;
+      animation: ls-align-line 500ms ease-out var(--delay) forwards;
+    }
+    .ls-flight__station--align text {
+      fill: var(--ls-nozzle);
+      animation: ls-align-text 500ms ease-out var(--delay) forwards;
+    }
+    .ls-flight__pulse {
+      transform-box: fill-box;
+      transform-origin: center;
+      opacity: 0;
+      animation: ls-pulse 700ms ease-out var(--delay);
+    }
+  }
+  @keyframes ls-leave {
+    to {
+      opacity: 0;
+      transform: translate(var(--dx), var(--dy));
+    }
+  }
+  @keyframes ls-pop {
+    from {
+      opacity: 0;
+      transform: scale(0.8);
+    }
+    to {
+      opacity: 1;
+      transform: scale(1);
+    }
+  }
+  @keyframes ls-align-line {
+    to {
+      stroke: var(--ls-sky);
+      stroke-width: 1.5;
+      stroke-opacity: 0.6;
+    }
+  }
+  @keyframes ls-align-text {
+    to {
+      fill: var(--ls-sky);
+    }
+  }
+  @keyframes ls-pulse {
+    from {
+      opacity: 0.9;
+      transform: scale(1);
+    }
+    to {
+      opacity: 0;
+      transform: scale(2.6);
     }
   }
   @keyframes ls-draw {
