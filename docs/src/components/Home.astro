@@ -1,10 +1,13 @@
 ---
 /**
- * The homepage below the hero: how a release goes, what lands in each target's files, who does
- * what, the awkward cases, where launchset fits next to other tools, and how to start. Colours
- * of the four example targets match the trails in the hero.
+ * The homepage below the hero. It leads with who launchset is for and the release chores it takes
+ * over, then how a release goes, what lands in each target's files, who does what, the awkward
+ * cases, who makes it and what's open, and how to start. Colours of the four example targets
+ * match the trails in the hero.
  */
 import { Code, Icon } from "@astrojs/starlight/components";
+// The docs are rebuilt on every push to main, release commits included, so this stays current.
+import pkg from "../../../package.json";
 
 const base = import.meta.env.BASE_URL.replace(/\/$/, "");
 const to = (path: string) => `${base}/${path}`;
@@ -128,11 +131,6 @@ const cases = [
     body: "Label a PR `launchset:preview` to get a TestFlight, Play internal or Docker build at `1.5.0-pr.123.4`. Nothing is committed or tagged.",
   },
   {
-    title: "Build numbers",
-    link: "guides/build-numbers/",
-    body: "Seconds since 2020 by default: always higher, on every branch, with nothing stored. Checked against the stores if you want.",
-  },
-  {
     title: "Hotfixes",
     link: "guides/hotfixes/",
     body: "Release `1.4.1` from `release/1.4.x` with the same changeset flow. launchset opens the PR that copies the changelog back to `main`.",
@@ -157,25 +155,83 @@ const cases = [
     link: "guides/migrating/",
     body: "`init` reads your current versions and build numbers, and never lowers either. An agent can run it for you with the adoption skill.",
   },
+];
+
+// What goes wrong without launchset, in the words people use for it, and what launchset does
+// about it. Every answer is something the docs page it links to backs up.
+const chores = [
   {
-    title: "Mobile stacks",
-    link: "targets/",
-    body: "React Native, Capacitor and Expo apps use the same Android and iOS targets, pointed at their own files.",
+    problem: "“Android says 2.3.1, iOS says 2.3.0.”",
+    answer:
+      "One version for the whole repo. The release PR writes it into every app's own files, and the PR check fails when someone edits one by hand.",
+    link: "targets/#the-version-check",
+  },
+  {
+    problem: "“Play rejected the upload: that versionCode is already used.”",
+    answer:
+      "Build numbers are assigned in CI, never committed, and always go up, on every branch. Every app in a release gets the same one. launchset can check them against Google Play and App Store Connect before your upload step.",
+    link: "guides/build-numbers/",
+  },
+  {
+    problem: "“Which build is on TestFlight?”",
+    answer:
+      "Label a PR and get a TestFlight, Play internal or Docker build at `1.5.0-pr.123.4`, with one comment on the PR that lists the version and build number of each.",
+    link: "guides/previews/",
+  },
+  {
+    problem: "“What did we ship in 1.4?”",
+    answer:
+      "Every release gets a changelog section and a GitHub Release, written from the changesets in its PRs. Something you can send a client as it is.",
+    link: "changesets/",
+  },
+  {
+    problem: "“iOS shipped, then the Android job failed.”",
+    answer:
+      "Re-run the failed job. Apps that already shipped are skipped, and `v1.5.0` is only tagged once every one of them did.",
+    link: "guides/release-flow/",
+  },
+  {
+    problem: "“Every project releases a little differently.”",
+    answer:
+      "The same flow in every repo: a changeset in each PR, one release PR, merge to ship. One GitHub App covers every repo in an org.",
+    link: "github-app/",
   },
 ];
 
 const fit = {
   good: [
-    "One product, released as several things at once: an API image, a web app, Android and iOS apps.",
-    "You want each PR to say what it changes in a changeset, and a release PR to review.",
+    "One repo ships one product as several things at once: an API image, a web app, Android and iOS apps, or two apps that release together.",
+    "You build for clients and want every project to release the same way, with a changelog they can read.",
     "You'd rather not script `versionName`, `MARKETING_VERSION` and store build numbers yourself.",
+    "Your builds run in GitHub Actions or GitLab CI.",
   ],
   other: [
     "You publish libraries with versions of their own: Changesets or release-please.",
+    "Each app in the repo needs its own version or its own release schedule.",
     "Your team writes Conventional Commits and wants every merge to release: semantic-release.",
     "You want release trains, store submissions and staged rollouts run for you: Tramline or Runway.",
   ],
 };
+
+// Who makes launchset and what's open, said plainly.
+const open = [
+  {
+    term: "Free and MIT",
+    body: "All of it: the CLI, the GitHub Action, the agent skills and these docs. There's no paid tier and no account.",
+  },
+  {
+    term: "Nothing to host",
+    body: "A CLI and a CI action. Its state is git tags in your own repo, so there's no service or database, and nothing to migrate away from.",
+  },
+  {
+    term: "New, and used in production",
+    body: `1.0 shipped on 18 November 2026. The current version is ${pkg.version}. Expo, Flutter and prerelease branches are still marked experimental.`,
+  },
+  {
+    term: "What it doesn't do",
+    body: "Build, sign or upload. Give apps in one repo their own versions. Run outside GitHub Actions and GitLab CI.",
+  },
+];
 
 const hosts = [
   {
@@ -200,6 +256,7 @@ const ships = [
   { name: "React Native", trail: "flame", link: "targets/react-native/" },
   { name: "Capacitor", trail: "violet", link: "targets/capacitor/" },
   { name: "Expo", trail: "sky", link: "targets/expo/" },
+  { name: "Flutter", trail: "sky", link: "targets/flutter/" },
   { name: "Custom", trail: "none", link: "targets/custom/" },
 ];
 
@@ -306,6 +363,51 @@ const docs = [
     </div>
   </section>
 
+  <section class="ls-section" aria-labelledby="chores">
+    <h2 id="chores" class="ls-h2">For teams that ship one product as several apps</h2>
+    <p class="ls-intro">
+      A client project is rarely one app. It's an API, a web app, an Android and an iOS app, and
+      they should all say the same version. Keeping that right by hand, in every project, is the job
+      launchset takes over.
+    </p>
+    <dl class="ls-chores">
+      {
+        chores.map((c) => (
+          <div class="ls-chore">
+            <dt>{c.problem}</dt>
+            <dd>
+              <span set:html={inline(c.answer)} /> <a href={to(c.link)} class="ls-chore__more">How</a>
+            </dd>
+          </div>
+        ))
+      }
+    </dl>
+  </section>
+
+  <section class="ls-section" aria-labelledby="fit">
+    <h2 id="fit" class="ls-h2">Is launchset for you?</h2>
+    <p class="ls-intro">
+      launchset borrows changesets and the release PR from Changesets. It's built for apps and
+      images that share one version, not for libraries that each have their own. For those, the
+      established tools do a better job.
+    </p>
+    <div class="ls-fit">
+      <div>
+        <h3 class="ls-h3">launchset is a good fit when</h3>
+        <ul>{fit.good.map((item) => <li set:html={inline(item)} />)}</ul>
+      </div>
+      <div>
+        <h3 class="ls-h3">Pick another tool when</h3>
+        <ul>{fit.other.map((item) => <li set:html={inline(item)} />)}</ul>
+      </div>
+    </div>
+    <p class="ls-note">
+      Feature by feature against Changesets, release-please and semantic-release, and against
+      Tramline, Runway and Expo EAS for mobile, including where they're ahead:{" "}
+      <a href={to("comparison/")}>Compared to other tools</a>.
+    </p>
+  </section>
+
   <section class="ls-section" aria-labelledby="flow">
     <h2 id="flow" class="ls-h2">From pull request to release</h2>
     <ol class="ls-steps">
@@ -327,7 +429,7 @@ const docs = [
   </section>
 
   <section class="ls-section" aria-labelledby="files">
-    <h2 id="files" class="ls-h2">The version, in each target's own files</h2>
+    <h2 id="files" class="ls-h2 ls-h2--wide">versionName, versionCode, CFBundleVersion: written for you</h2>
     <p class="ls-intro">
       launchset changes only the characters that hold the version. Indentation, comments and line
       endings stay as they are, and a release PR's diff shows the versions and nothing else.
@@ -357,8 +459,8 @@ const docs = [
       </table>
     </div>
     <p class="ls-note">
-      Build numbers are written in CI at build time and never committed. React Native, Capacitor
-      and Expo apps use the Android and iOS targets: see <a href={to("targets/")}>Targets</a>.
+      Build numbers are written in CI at build time and never committed. React Native, Capacitor,
+      Expo and Flutter apps use the Android and iOS targets: see <a href={to("targets/")}>Targets</a>.
     </p>
   </section>
 
@@ -407,30 +509,6 @@ const docs = [
     </dl>
   </section>
 
-  <section class="ls-section" aria-labelledby="fit">
-    <h2 id="fit" class="ls-h2">Where launchset fits</h2>
-    <p class="ls-intro">
-      launchset borrows changesets and the release PR from Changesets. It's built for apps and
-      images that share one version, not for libraries that each have their own. For those, the
-      established tools do a better job.
-    </p>
-    <div class="ls-fit">
-      <div>
-        <h3 class="ls-h3">launchset is a good fit when</h3>
-        <ul>{fit.good.map((item) => <li set:html={inline(item)} />)}</ul>
-      </div>
-      <div>
-        <h3 class="ls-h3">Pick another tool when</h3>
-        <ul>{fit.other.map((item) => <li set:html={inline(item)} />)}</ul>
-      </div>
-    </div>
-    <p class="ls-note">
-      Feature by feature against Changesets, release-please and semantic-release, and against
-      Tramline, Runway and Expo EAS for mobile, including where they're ahead:
-      <a href={to("comparison/")}>Compared to other tools</a>.
-    </p>
-  </section>
-
   <section class="ls-section ls-split" aria-labelledby="agents">
     <div>
       <h2 id="agents" class="ls-h2">Hand it to an agent</h2>
@@ -464,17 +542,49 @@ const docs = [
     </div>
   </section>
 
+  <section class="ls-section ls-open" aria-labelledby="open-source">
+    <div>
+      <h2 id="open-source" class="ls-h2">Who makes launchset, and what's open</h2>
+      <p class="ls-intro">
+        We're <a href="https://demonsters.nl" target="_blank" rel="noopener">De Monsters</a>, an
+        agency. Our client projects ship as an API, a web app and an Android and iOS app, and keeping
+        their versions and build numbers in step by hand was a chore in every one of them. We built
+        launchset to take that over, and we release our projects with it. The docs say where it falls
+        short as plainly as where it helps.
+      </p>
+      <ul class="ls-open__links">
+        <li><a href="https://github.com/demonsters/launchset">Source on GitHub</a></li>
+        <li>
+          <a href="https://github.com/demonsters/launchset/blob/main/CHANGELOG.md">Changelog</a>
+        </li>
+        <li><a href="https://github.com/demonsters/launchset/discussions">Discussions</a></li>
+        <li><a href="https://github.com/demonsters/launchset/issues/new/choose">Report an issue</a></li>
+      </ul>
+    </div>
+    <dl class="ls-open__facts">
+      {
+        open.map((o) => (
+          <div>
+            <dt>{o.term}</dt>
+            <dd>{o.body}</dd>
+          </div>
+        ))
+      }
+    </dl>
+  </section>
+
   <section class="ls-section ls-start" aria-labelledby="start">
-    <h2 id="start" class="ls-h2">Set up a repo</h2>
+    <h2 id="start" class="ls-h2">Try it on your repo without writing anything</h2>
     <p class="ls-intro">
-      <code>init</code> finds your current version, Dockerfiles and native projects, then writes the
-      config and three workflows. Run it with <code>--detect</code> first to see what it would do
-      without writing anything.
+      <code>init</code> finds your current version and build numbers, Dockerfiles and native
+      projects, and release tooling that would conflict. With <code>--detect</code> it only tells
+      you what it would set up. Without it, it writes the config and the workflows, and never lowers
+      a version without asking.
     </p>
     <Code code="npx launchset init --detect" lang="sh" />
     <p class="ls-note">
-      The CLI is <code>launchset</code> on npm. CI uses the action
-      <code>demonsters/launchset-action@v1</code>, which needs no npm access.
+      Setting up a repo takes about half an hour, most of it spent creating the GitHub App. You need
+      Node 24 or newer. CI uses the action <code>demonsters/launchset-action@v1</code>.
     </p>
     <p>
       <a class="ls-start__link" href={to("getting-started/")}>Read Getting started</a>
@@ -505,15 +615,11 @@ const docs = [
   </section>
 
   <footer class="ls-footer">
-    <div class="ls-footer__oss" id="open-source">
-      <h2 class="ls-footer__title">Open source</h2>
-      <p>
-        launchset is built and used at
-        <a href="https://demonsters.nl" target="_blank" rel="noopener">De Monsters</a>, and open source
-        under the MIT license. Issues and pull requests are welcome on
-        <a href="https://github.com/demonsters/launchset">GitHub</a>.
-      </p>
-    </div>
+    <p class="ls-footer__oss">
+      MIT licensed. Built and used at
+      <a href="https://demonsters.nl" target="_blank" rel="noopener">De Monsters</a>. Issues and pull
+      requests are welcome.
+    </p>
     <div class="ls-footer__links">
       <a href={to("getting-started/")}>Docs</a>
       <a href={to("reference/cli/")}>CLI</a>
@@ -546,6 +652,9 @@ const docs = [
     line-height: 1.05;
     letter-spacing: -0.015em;
     color: var(--sl-color-white);
+  }
+  .ls-h2--wide {
+    max-width: 30ch;
   }
   .ls-h3 {
     margin: 0 0 0.5rem;
@@ -853,7 +962,7 @@ const docs = [
   }
   @media (min-width: 64rem) {
     .ls-cases {
-      grid-template-columns: repeat(4, minmax(0, 1fr));
+      grid-template-columns: repeat(3, minmax(0, 1fr));
     }
   }
   .ls-case dt {
@@ -873,6 +982,106 @@ const docs = [
     margin: 0;
     font-size: 0.9875rem;
     line-height: 1.6;
+  }
+
+  /* The release chores: what people say when it goes wrong, and what launchset does about it. */
+
+  .ls-chores {
+    display: grid;
+    gap: 1rem;
+    margin: 2rem 0 0;
+  }
+  @media (min-width: 44rem) {
+    .ls-chores {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (min-width: 68rem) {
+    .ls-chores {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+  .ls-chore {
+    padding: 1.15rem 1.25rem 1.25rem;
+    border: 1px solid var(--sl-color-hairline-light);
+    border-radius: 0.9rem;
+  }
+  .ls-chore dt {
+    margin: 0 0 0.6rem;
+    font-family: var(--ls-font-display);
+    font-size: 1.125rem;
+    font-weight: 650;
+    line-height: 1.3;
+    color: var(--sl-color-white);
+  }
+  .ls-chore dd {
+    margin: 0;
+    font-size: 0.9875rem;
+    line-height: 1.6;
+  }
+  .ls-chore__more {
+    white-space: nowrap;
+  }
+  .ls-chore__more::after {
+    content: " →";
+  }
+
+  /* Who makes launchset, and what's open */
+
+  .ls-open {
+    display: grid;
+    gap: 2rem;
+  }
+  @media (min-width: 60rem) {
+    .ls-open {
+      grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+      column-gap: 4rem;
+      align-items: start;
+    }
+  }
+  .ls-open .ls-h2 {
+    scroll-margin-top: 5rem;
+  }
+  .ls-open__links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 1.5rem;
+    list-style: none;
+    margin: 1.5rem 0 0;
+    padding: 0;
+    font-weight: 600;
+  }
+  .ls-open__facts {
+    display: grid;
+    margin: 0;
+  }
+  .ls-open__facts > div {
+    padding: 1rem 0;
+    border-bottom: 1px solid var(--sl-color-hairline-light);
+  }
+  .ls-open__facts > div:first-child {
+    padding-top: 0;
+  }
+  .ls-open__facts dt {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    margin: 0 0 0.25rem;
+    font-family: var(--ls-font-display);
+    font-weight: 650;
+    color: var(--sl-color-white);
+  }
+  .ls-open__facts dt::before {
+    content: "";
+    flex: none;
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: 50%;
+    background: var(--ls-trail-flame);
+  }
+  .ls-open__facts dd {
+    margin: 0;
+    font-size: 0.9875rem;
   }
 
   /* Where launchset fits */
@@ -990,36 +1199,15 @@ const docs = [
     margin-top: var(--gap-section);
     padding: 2.5rem 0 1rem;
     border-top: 1px solid var(--sl-color-hairline-light);
-    scroll-margin-top: 5rem;
   }
   @media (min-width: 60rem) {
     .ls-footer {
       grid-template-columns: minmax(0, 1fr) auto;
-      align-items: end;
+      align-items: center;
       column-gap: 4rem;
     }
   }
   .ls-footer__oss {
-    scroll-margin-top: 5rem;
-  }
-  .ls-footer__title {
-    display: flex;
-    align-items: center;
-    gap: 0.6rem;
-    margin: 0 0 0.5rem;
-    font-size: 1.125rem;
-    font-weight: 650;
-    font-family: var(--ls-font-display);
-    color: var(--sl-color-white);
-  }
-  .ls-footer__title::before {
-    content: "";
-    width: 0.5rem;
-    height: 0.5rem;
-    border-radius: 50%;
-    background: var(--ls-trail-flame);
-  }
-  .ls-footer__oss p {
     margin: 0;
     max-width: 60ch;
     font-size: 0.9375rem;
