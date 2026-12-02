@@ -567,6 +567,7 @@ describe("the targets file", () => {
     expect(android.before_script?.[0]).toContain("NPM_CONFIG_PREFIX");
     expect(rendered.targets.text).toContain("# - cd apps/mobile/android");
     expect(rendered.targets.text).toContain('--package_name "com.acme.app"');
+    expect(rendered.targets.text).toContain("release) PLAY_TRACK=production ;;");
     expect(rendered.targets.text).toContain("LAUNCHSET_PLAY_SERVICE_ACCOUNT_JSON");
   });
 
@@ -684,6 +685,25 @@ describe("RE2 patterns", () => {
     expect(yamlScalar("a: b")).toBe('"a: b"');
     expect(yamlScalar("@scope/pkg")).toBe('"@scope/pkg"');
     expect(yamlScalar("x #y")).toBe('"x #y"');
+  });
+});
+
+describe("Play tracks of a form-factor app in the targets file", () => {
+  it("prefixes the example upload's tracks", () => {
+    const { targets } = render(
+      resolveConfig({
+        targets: {
+          tv: {
+            type: "android",
+            source: { kind: "flutter" },
+            store: { packageName: "com.acme.app", tracks: ["tv:internal", "tv:production"] },
+          },
+        },
+      }),
+    );
+    expect(targets.text).toContain(
+      "release) PLAY_TRACK=tv:production ;; prerelease) PLAY_TRACK=tv:beta ;; *) PLAY_TRACK=tv:internal ;;",
+    );
   });
 });
 

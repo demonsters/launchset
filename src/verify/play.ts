@@ -4,6 +4,12 @@
  *
  * Play doesn't report `versionName` per bundle, so "this exact build exists" means the
  * `versionCode` exists.
+ *
+ * With `tracks` (`store.tracks`), the store-ahead check only counts the versionCodes in the
+ * releases of those tracks. Several apps can share one package on different tracks (a phone
+ * app on `internal`, its Android TV app on `tv:internal`), each numbering its own builds; Play
+ * only needs a versionCode to be unique in the package. So "this exact build exists" still
+ * looks at every bundle and APK of the package.
  */
 
 import { importPKCS8, SignJWT } from "jose";
@@ -19,6 +25,12 @@ const API = "Google Play";
 
 export interface PlayCheck extends StoreCheck {
   packageName: string;
+  /** The tracks the target releases to; only their versionCodes count as "store ahead". */
+  tracks?: string[];
+}
+
+interface TracksResponse {
+  tracks?: { track?: unknown; releases?: { versionCodes?: unknown }[] }[];
 }
 
 interface ServiceAccount {
@@ -131,7 +143,10 @@ function playHint(status: number, packageName: string): string {
 
 /** Google Play check for one app (spec 7.3). */
 export async function verifyPlay(check: PlayCheck, ctx: VerifyContext): Promise<VerifyResult> {
-  const store = `Google Play (${check.packageName})`;
+  const tracks = check.tracks?.length ? [...new Set(check.tracks)] : undefined;
+  const store = tracks
+    ? `Google Play (${check.packageName}, ${tracks.length > 1 ? "tracks" : "track"} ${tracks.join(", ")})`
+    : `Google Play (${check.packageName})`;
   const ours = requireBuildNumber(check, store);
   const account = readServiceAccount(ctx.env);
   const token = await getPlayAccessToken(account, ctx);
@@ -156,33 +171,114 @@ export async function verifyPlay(check: PlayCheck, ctx: VerifyContext): Promise<
   }
   const editUrl = `${base}/edits/${encodeURIComponent(edit.id)}`;
 
-  let numbers: string[];
+  let uploaded: string[];
+  let releases: TrackReleases[] | undefined;
   let deleteWarning: string | undefined;
   try {
-    // allSettled: both requests finish before the edit is deleted, even if one fails.
-    const [bundlesResult, apksResult] = await Promise.allSettled([
+    // allSettled: every request finishes before the edit is deleted, even if one fails.
+    const [bundlesResult, apksResult, tracksResult] = await Promise.allSettled([
       call<{ bundles?: { versionCode?: unknown }[] }>("listing bundles", `${editUrl}/bundles`),
       call<{ apks?: { versionCode?: unknown }[] }>("listing APKs", `${editUrl}/apks`),
+      tracks
+        ? call<TracksResponse>("listing tracks", `${editUrl}/tracks`)
+        : Promise.resolve(undefined),
     ]);
     if (bundlesResult.status === "rejected") throw bundlesResult.reason;
     if (apksResult.status === "rejected") throw apksResult.reason;
+    if (tracksResult.status === "rejected") throw tracksResult.reason;
     const bundles = bundlesResult.value;
     const apks = apksResult.value;
-    numbers = [...(bundles.bundles ?? []), ...(apks.apks ?? [])]
-      .map((entry) => entry.versionCode)
-      .filter((code) => typeof code === "number" || typeof code === "string")
-      .map(String);
+    uploaded = versionCodes(
+      [...(bundles.bundles ?? []), ...(apks.apks ?? [])].map((e) => e.versionCode),
+    );
+    if (tracks) releases = readTracks(tracksResult.value ?? {}, tracks, check.packageName);
   } finally {
     deleteWarning = await deleteEdit(ctx, editUrl, auth);
   }
 
+  const exact = uploaded.some((n) => Number(n) === ours);
+  const notes: string[] = [];
+  let onTracks: string[] | undefined;
+  if (tracks && releases) {
+    const listed = tracks.join(", ");
+    onTracks = releases.filter((r) => tracks.includes(r.track)).flatMap((r) => r.codes);
+    if (exact && !onTracks.some((n) => Number(n) === ours)) {
+      const elsewhere = releases
+        .filter((r) => !tracks.includes(r.track) && r.codes.some((n) => Number(n) === ours))
+        .map((r) => r.track);
+      if (elsewhere.length > 0) {
+        // Not this target's release (as far as store.tracks says): skipping the upload would
+        // mark a build as shipped that was never uploaded.
+        throw new VerifyError(
+          `${store}: versionCode ${ours} is already used by a release on ${elsewhere.join(", ")}, which store.tracks doesn't list. If that is this target's own build (promoted to another track), add the track to store.tracks. Otherwise another app of this package took the number: give the apps separate ranges with buildNumber.offset.`,
+        );
+      }
+      notes.push(
+        `it isn't in a current release of ${listed}: a newer release replaced it, or it was never released`,
+      );
+    }
+    const highestOverall = highest(uploaded);
+    if (highestOverall !== undefined && highestOverall > (highest(onTracks) ?? 0)) {
+      notes.push(`only ${listed} count; the package's highest versionCode is ${highestOverall}`);
+    }
+  }
+  if (deleteWarning) notes.push(deleteWarning);
+
   return decideStore(check, ours, {
     store,
     unit: "versionCode",
-    numbers,
-    exact: numbers.some((n) => Number(n) === ours),
-    notes: deleteWarning ? [deleteWarning] : [],
+    numbers: onTracks ?? uploaded,
+    exact,
+    notes,
   });
+}
+
+/** The versionCodes of a list, as strings; entries without one are left out. */
+function versionCodes(values: unknown[]): string[] {
+  return values.filter((code) => typeof code === "number" || typeof code === "string").map(String);
+}
+
+function highest(numbers: string[]): number | undefined {
+  const values = numbers.map(Number).filter(Number.isSafeInteger);
+  return values.length > 0 ? Math.max(...values) : undefined;
+}
+
+interface TrackReleases {
+  track: string;
+  /** The versionCodes of the track's current releases (any status). */
+  codes: string[];
+}
+
+/**
+ * Every track of the app with the versionCodes of its current releases. A wanted track that
+ * the app doesn't have is an error that names the tracks it does have: a typo must not turn
+ * the check into "no builds yet".
+ */
+function readTracks(
+  response: TracksResponse,
+  wanted: string[],
+  packageName: string,
+): TrackReleases[] {
+  const all = (response.tracks ?? []).flatMap((t) =>
+    typeof t.track === "string"
+      ? [
+          {
+            track: t.track,
+            codes: (Array.isArray(t.releases) ? t.releases : []).flatMap((r) =>
+              versionCodes(Array.isArray(r?.versionCodes) ? r.versionCodes : []),
+            ),
+          },
+        ]
+      : [],
+  );
+  const missing = wanted.filter((name) => !all.some((t) => t.track === name));
+  if (missing.length > 0) {
+    const names = all.map((t) => t.track);
+    throw new VerifyError(
+      `${API}: ${packageName} has no track ${missing.map((m) => `"${m}"`).join(" or ")} (store.tracks in the launchset config). Its tracks: ${names.length > 0 ? names.join(", ") : "none"}. Use the names as listed; form-factor tracks carry a prefix, like "tv:internal" or "wear:production".`,
+    );
+  }
+  return all;
 }
 
 /** Delete the edit. A failure is only a warning: edits expire on their own. */

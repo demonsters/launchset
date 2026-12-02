@@ -116,6 +116,18 @@ function readTemplate(name: string): string {
 const TOKEN = /@@([a-z_]+)@@/g;
 
 /** Fills `@@name@@` tokens (see the file comment). Exported for tests. */
+/**
+ * The form-factor prefix of an android target's Play tracks (`tv:` for `store.tracks:
+ * ["tv:internal", "tv:production"]`), so the example upload step sends its builds to the tracks
+ * `verify` compares with. Empty without tracks, or when they don't share one prefix.
+ */
+export function playTrackPrefix(target: ResolvedTarget): string {
+  const tracks = target.type === "android" ? target.store?.tracks : undefined;
+  if (!tracks?.length) return "";
+  const prefixes = new Set(tracks.map((track) => /^([a-z][a-z0-9_-]*:)/.exec(track)?.[1] ?? ""));
+  return prefixes.size === 1 ? ([...prefixes][0] as string) : "";
+}
+
 export function fillTemplate(template: string, values: Record<string, string>, label = "template") {
   const lookup = (name: string): string => {
     const value = values[name];
@@ -322,6 +334,7 @@ function buildSnippet(
         package_name:
           (target.type === "android" ? target.store?.packageName : undefined) ??
           "<your.package.name>",
+        track_prefix: playTrackPrefix(target),
       },
       file,
     );
@@ -347,6 +360,7 @@ function buildSnippet(
           ...common,
           android_dir: scalar(androidDir(target)),
           package_name: target.store?.packageName ?? "<your.package.name>",
+          track_prefix: playTrackPrefix(target),
         },
         "snippets/android.yml",
       );

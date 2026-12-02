@@ -242,7 +242,9 @@ end
     ASC_PRIVATE_KEY: ${{ secrets.LAUNCHSET_ASC_PRIVATE_KEY }}
 ```
 
-The same three secrets are used by `verify`. `key_content` takes the raw contents of the `.p8` file. A build uploaded to TestFlight can then be sent to external testers or submitted for App Store review in App Store Connect. `channel` helps you decide where it goes: you could upload `prerelease` builds and make them available to an external beta group with a second fastlane step.
+The same three secrets are used by `verify`. `key_content` takes the raw contents of the `.p8` file.
+
+**Apple TV app.** For a tvOS target the recipes above change in two places: archive with `-destination "generic/platform=tvOS"`, and pass `app_platform: "appletvos"` to `upload_to_testflight`. Without it fastlane uploads the build as an iOS app. When the Apple TV app shares the iPhone app's App Store record, set `store.platform: "tvos"` on its target so `verify` compares with the tvOS builds (see [iOS](/targets/ios/#verify-against-app-store-connect)). visionOS and macOS apps likewise need their own destination and fastlane `app_platform`. A build uploaded to TestFlight can then be sent to external testers or submitted for App Store review in App Store Connect. `channel` helps you decide where it goes: you could upload `prerelease` builds and make them available to an external beta group with a second fastlane step.
 
 ## Flutter
 

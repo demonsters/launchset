@@ -37,5 +37,5 @@
 #       --track "$PLAY_TRACK" \
 #       --package_name "@@package_name@@"
 #   env:
-#     PLAY_TRACK: ${{ steps.stamp.outputs.channel == 'release' && 'production' || (steps.stamp.outputs.channel == 'prerelease' && 'beta' || 'internal') }}
+#     PLAY_TRACK: ${{ steps.stamp.outputs.channel == 'release' && '@@track_prefix@@production' || (steps.stamp.outputs.channel == 'prerelease' && '@@track_prefix@@beta' || '@@track_prefix@@internal') }}
 #     SUPPLY_JSON_KEY_DATA: ${{ secrets.LAUNCHSET_PLAY_SERVICE_ACCOUNT_JSON }}

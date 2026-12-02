@@ -133,6 +133,8 @@ export const CONFIG_DESCRIPTIONS: Record<string, string> = {
     "The Flutter project folder, relative to the repo root. launchset edits `version` in its `pubspec.yaml`, and Flutter passes it to Gradle.",
   "targets[android].store": 'Google Play settings, needed for `verify: ["store"]`.',
   "targets[android].store.packageName": "The application id, for example `com.example.app`.",
+  "targets[android].store.tracks":
+    'The Play tracks this target releases to, for example `["internal", "production"]` or `["tv:internal"]`. When set, the "store is ahead" check only looks at the releases on these tracks, so another app that shares the package on its own tracks (an Android TV or Wear OS app on a form-factor track) doesn\'t block it. Default: every build in the package.',
   "targets[android].verify":
     '`["store"]` compares the build number with Google Play before uploading. Needs `store.packageName` and the `LAUNCHSET_PLAY_SERVICE_ACCOUNT_JSON` secret.',
   '#Targets of type "ios"': "An iOS app.",
@@ -157,6 +159,8 @@ export const CONFIG_DESCRIPTIONS: Record<string, string> = {
   "targets[ios].store": 'App Store Connect settings, needed for `verify: ["store"]`.',
   "targets[ios].store.appId":
     "The numeric Apple ID of the app (App Store Connect, App Information).",
+  "targets[ios].store.platform":
+    "Which platform's builds in the app record the check compares with: `ios`, `tvos`, `visionos` or `macos`. Set it to `tvos` for an Apple TV app that shares the iPhone app's record (universal purchase).",
   "targets[ios].verify":
     '`["store"]` compares the build number with App Store Connect before uploading. Needs `store.appId` and the three `LAUNCHSET_ASC_*` secrets.',
   '#Targets of type "custom"':

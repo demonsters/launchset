@@ -20,6 +20,6 @@
     #
     # - @@cd_android_dir@@
     # - ./gradlew bundleRelease
-    # - case "$LAUNCHSET_CHANNEL" in release) PLAY_TRACK=production ;; prerelease) PLAY_TRACK=beta ;; *) PLAY_TRACK=internal ;; esac
+    # - case "$LAUNCHSET_CHANNEL" in release) PLAY_TRACK=@@track_prefix@@production ;; prerelease) PLAY_TRACK=@@track_prefix@@beta ;; *) PLAY_TRACK=@@track_prefix@@internal ;; esac
     # - export SUPPLY_JSON_KEY_DATA="$LAUNCHSET_PLAY_SERVICE_ACCOUNT_JSON"
     # - bundle exec fastlane supply --aab app/build/outputs/bundle/release/app-release.aab --track "$PLAY_TRACK" --package_name "@@package_name@@"

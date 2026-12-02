@@ -715,6 +715,40 @@ describe("validation rules (spec 5)", () => {
       ]);
     });
 
+    it("store.tracks needs at least one track, store.platform a known platform", () => {
+      expect(
+        issues({
+          targets: {
+            a: {
+              type: "android",
+              source: { kind: "gradle", file: "x" },
+              store: { packageName: "com.example", tracks: [] },
+            },
+            i: {
+              type: "ios",
+              source: { kind: "xcodeproj", file: "x" },
+              store: { appId: "1", platform: "watchos" },
+            },
+          },
+        }),
+      ).toEqual([
+        { path: "targets.a.store.tracks", message: "expected at least one track name" },
+        { path: "targets.i.store.platform", message: expect.stringContaining('"tvos"') },
+      ]);
+      const config = resolveConfig({
+        targets: {
+          a: {
+            type: "android",
+            source: { kind: "gradle", file: "x" },
+            store: { packageName: "com.example", tracks: ["tv:internal"] },
+          },
+          i: { type: "ios", source: { kind: "xcodeproj", file: "x" }, store: { appId: "1" } },
+        },
+      });
+      expect(config.targets.a).toMatchObject({ store: { tracks: ["tv:internal"] } });
+      expect(config.targets.i).toMatchObject({ store: { appId: "1", platform: "ios" } });
+    });
+
     it("plist sources take file or files", () => {
       expect(issues({ targets: { i: { type: "ios", source: { kind: "plist" } } } })).toEqual([
         {
