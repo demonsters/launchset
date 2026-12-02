@@ -689,6 +689,24 @@ describe("validation rules (spec 5)", () => {
       ]);
     });
 
+    it("amazon verification needs amazon.appId or store.packageName", () => {
+      const android = { type: "android", source: { kind: "gradle", file: "x" } };
+      expect(issues({ targets: { a: { ...android, verify: ["amazon"] } } })).toEqual([
+        {
+          path: "targets.a.amazon.appId",
+          message: 'verify: ["amazon"] needs amazon.appId (or store.packageName)',
+        },
+      ]);
+      const config = resolveConfig({
+        targets: {
+          a: { ...android, store: { packageName: "com.acme" }, verify: ["store", "amazon"] },
+          b: { ...android, amazon: { appId: "amzn1.devportal.mobileapp.x" }, verify: ["amazon"] },
+        },
+      });
+      expect(config.targets.a?.verify).toEqual(["store", "amazon"]);
+      expect(config.targets.b).toMatchObject({ amazon: { appId: "amzn1.devportal.mobileapp.x" } });
+    });
+
     it("store verification needs store ids", () => {
       expect(
         issues({

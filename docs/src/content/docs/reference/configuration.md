@@ -235,7 +235,9 @@ An Android app.
 | `targets.<name>.store` | `object` |  | Google Play settings, needed for `verify: ["store"]`. |
 | `targets.<name>.store.packageName` | `string` | required | The application id, for example `com.example.app`. |
 | `targets.<name>.store.tracks` | `string[]` |  | The Play tracks this target releases to, for example `["internal", "production"]` or `["tv:internal"]`. When set, the "store is ahead" check only looks at the releases on these tracks, so another app that shares the package on its own tracks (an Android TV or Wear OS app on a form-factor track) doesn't block it. Default: every build in the package. |
-| `targets.<name>.verify` | `"store"[]` | `[]` | `["store"]` compares the build number with Google Play before uploading. Needs `store.packageName` and the `LAUNCHSET_PLAY_SERVICE_ACCOUNT_JSON` secret. |
+| `targets.<name>.amazon` | `object` |  | Amazon Appstore settings for `verify: ["amazon"]`. Optional when `store.packageName` is set. |
+| `targets.<name>.amazon.appId` | `string` | required | The App ID from the Amazon Developer Console (`amzn1.devportal.mobileapp.…`) or the package name. Default: `store.packageName`. |
+| `targets.<name>.verify` | `("store" \| "amazon")[]` | `[]` | `["store"]` compares the build number with Google Play before uploading. Needs `store.packageName` and the `LAUNCHSET_PLAY_SERVICE_ACCOUNT_JSON` secret. `["amazon"]` does the same with the Amazon Appstore, for Fire TV and Fire tablet apps. Needs `amazon.appId` or `store.packageName`, and the `LAUNCHSET_AMAZON_CLIENT_ID` and `LAUNCHSET_AMAZON_CLIENT_SECRET` secrets. List both to check both stores. |
 
 ### Targets of type "ios"
 

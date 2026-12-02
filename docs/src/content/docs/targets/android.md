@@ -103,6 +103,25 @@ tv: {
 
 The secret `LAUNCHSET_PLAY_SERVICE_ACCOUNT_JSON` holds the service account's JSON key. `verify` also accepts a base64-encoded copy, but store it **raw** when the upload step (fastlane `supply`, `SUPPLY_JSON_KEY_DATA`) uses the same secret. The generated workflow passes it to the `verify` step. How to create it: [Google Play pipeline](/store-pipelines/google-play/).
 
+## Verify against the Amazon Appstore
+
+Fire TV and Fire tablet apps (Fire OS) are Android apps, so an `android` target stamps them like any other. `verify: ["amazon"]` checks the build number against the Amazon Appstore with the App Submission API:
+
+```ts
+firetv: {
+  type: "android",
+  source: { kind: "gradle", file: "apps/mobile/android/app/build.gradle" },
+  verify: ["amazon"],
+  amazon: { appId: "amzn1.devportal.mobileapp.0123abcd" },
+}
+```
+
+- `amazon.appId` is the App ID from the Developer Console, or the package name. Without it the check uses `store.packageName`.
+- The live version's APKs and those of a submitted edit count. An APK in an open draft edit doesn't, since it was never submitted.
+- It needs the secrets `LAUNCHSET_AMAZON_CLIENT_ID` and `LAUNCHSET_AMAZON_CLIENT_SECRET`.
+
+When the same app goes to Google Play and the Amazon Appstore, use one target per store rather than `verify: ["store", "amazon"]` on one target: a target is "already published" only when every check agrees, so a re-run after a failed Amazon upload would upload to Play again. Setup, upload and the details of the check: [Amazon Appstore pipeline](/store-pipelines/amazon-appstore/).
+
 ## Build steps
 
 ```yaml

@@ -340,6 +340,27 @@ describe("launchset-release.yml", () => {
     });
   });
 
+  it('gives the verify step the Amazon Appstore credentials for verify: ["amazon"]', () => {
+    const config = resolveConfig({
+      targets: {
+        firetv: {
+          type: "android",
+          source: { kind: "gradle", file: "app/build.gradle" },
+          store: { packageName: "com.acme.app" },
+          verify: ["store", "amazon"],
+        },
+      },
+    });
+    const verify = job(render(config).release.workflow, "build").steps.find(
+      (s) => s.id === "verify",
+    );
+    expect(verify?.env).toEqual({
+      LAUNCHSET_PLAY_SERVICE_ACCOUNT_JSON: "${{ secrets.LAUNCHSET_PLAY_SERVICE_ACCOUNT_JSON }}",
+      LAUNCHSET_AMAZON_CLIENT_ID: "${{ secrets.LAUNCHSET_AMAZON_CLIENT_ID }}",
+      LAUNCHSET_AMAZON_CLIENT_SECRET: "${{ secrets.LAUNCHSET_AMAZON_CLIENT_SECRET }}",
+    });
+  });
+
   it("keeps the Android and iOS examples as comments", () => {
     for (const step of build.steps) {
       expect(`${step.run ?? ""}${step.uses ?? ""}`).not.toMatch(/fastlane|xcodebuild|gradlew/);

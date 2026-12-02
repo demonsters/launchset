@@ -9,6 +9,7 @@ It is written so that **a person can follow it, with an agent guiding**. Most st
 
 - [Apple: certificates, provisioning profiles and the App Store Connect API key](/store-pipelines/apple/)
 - [Google Play: the upload key and a service account](/store-pipelines/google-play/)
+- [Amazon Appstore: a security profile, for Fire TV and Fire tablet apps](/store-pipelines/amazon-appstore/)
 
 ## Which secrets exist
 
@@ -18,6 +19,7 @@ It is written so that **a person can follow it, with an agent guiding**. Most st
 | `ANDROID_KEYSTORE_BASE64` | Android build | The upload keystore, base64-encoded. |
 | `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` | Android build | Its passwords and alias. |
 | `LAUNCHSET_PLAY_SERVICE_ACCOUNT_JSON` | `verify`, and the Play upload | The service account key (JSON). |
+| `LAUNCHSET_AMAZON_CLIENT_ID`, `LAUNCHSET_AMAZON_CLIENT_SECRET` | `verify: ["amazon"]`, and the Amazon Appstore upload | The security profile's client ID and secret. |
 | `IOS_CERTIFICATE_BASE64`, `IOS_CERTIFICATE_PASSWORD` | iOS build | The distribution certificate as a `.p12`, base64-encoded, and its password. |
 | `IOS_PROVISIONING_PROFILE_BASE64` | iOS build | The App Store provisioning profile, base64-encoded. |
 | `LAUNCHSET_ASC_KEY_ID`, `LAUNCHSET_ASC_ISSUER_ID`, `LAUNCHSET_ASC_PRIVATE_KEY` | `verify`, and the TestFlight upload | The App Store Connect API key. |

@@ -231,8 +231,19 @@ function renderJobsFile(input: GitLabTemplateInput, stage: string, cliSpec: stri
 
 /** Credentials comments for `verify` (the CI/CD variables it reads), or "". */
 function verifyComment(target: ResolvedTarget): string {
-  if (target.type === "android" && target.verify.includes("store")) {
-    return "# `verify` reads Google Play with LAUNCHSET_PLAY_SERVICE_ACCOUNT_JSON, a CI/CD variable\n# (the service account's JSON key).";
+  if (target.type === "android") {
+    const lines: string[] = [];
+    if (target.verify.includes("store")) {
+      lines.push(
+        "# `verify` reads Google Play with LAUNCHSET_PLAY_SERVICE_ACCOUNT_JSON, a CI/CD variable\n# (the service account's JSON key).",
+      );
+    }
+    if (target.verify.includes("amazon")) {
+      lines.push(
+        "# `verify` reads the Amazon Appstore with the CI/CD variables LAUNCHSET_AMAZON_CLIENT_ID\n# and LAUNCHSET_AMAZON_CLIENT_SECRET (a security profile attached to the App Submission API).",
+      );
+    }
+    return lines.join("\n");
   }
   if (target.type === "ios" && target.verify.includes("store")) {
     return "# `verify` reads App Store Connect with the CI/CD variables LAUNCHSET_ASC_KEY_ID,\n# LAUNCHSET_ASC_ISSUER_ID and LAUNCHSET_ASC_PRIVATE_KEY (the raw contents of the .p8 key).";

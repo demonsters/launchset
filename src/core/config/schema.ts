@@ -286,7 +286,17 @@ const androidTargetSchema = z.strictObject({
       tracks: z.array(nonEmpty).min(1, "expected at least one track name").optional(),
     })
     .optional(),
-  verify: z.array(z.literal("store")).default([]),
+  /**
+   * Amazon Appstore settings for `verify: ["amazon"]`. Without it the check uses
+   * `store.packageName`: the App Submission API takes the package name as the app id too.
+   */
+  amazon: z
+    .strictObject({
+      /** The App ID from the Amazon Developer Console, or the package name. */
+      appId: nonEmpty,
+    })
+    .optional(),
+  verify: z.array(z.enum(["store", "amazon"])).default([]),
   ...commonTargetFields,
 });
 
@@ -983,6 +993,17 @@ function semanticIssues(config: ResolvedConfig): ConfigIssue[] {
       issues.push({
         path: `${base}.store.packageName`,
         message: 'verify: ["store"] needs store.packageName',
+      });
+    }
+    if (
+      target.type === "android" &&
+      target.verify.includes("amazon") &&
+      !target.amazon &&
+      !target.store
+    ) {
+      issues.push({
+        path: `${base}.amazon.appId`,
+        message: 'verify: ["amazon"] needs amazon.appId (or store.packageName)',
       });
     }
     if (target.type === "ios") {
