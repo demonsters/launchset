@@ -34,6 +34,7 @@ interface TokenRequest {
 interface Calls {
   tokenRequests: TokenRequest[];
   deleted: string[];
+  trackLists: number;
 }
 
 /**
@@ -56,9 +57,16 @@ async function expectValidAssertion(request: TokenRequest | undefined) {
 
 /** Handlers for a Play app whose bundles/APKs have the given version codes. */
 function playHandlers(
-  opts: { bundles?: number[]; apks?: number[]; bundlesStatus?: number; deleteStatus?: number } = {},
+  opts: {
+    bundles?: number[];
+    apks?: number[];
+    bundlesStatus?: number;
+    deleteStatus?: number;
+    /** Track name → the versionCodes of each of its releases (sent as strings, like Play). */
+    tracks?: Record<string, number[][]>;
+  } = {},
 ): Calls {
-  const calls: Calls = { tokenRequests: [], deleted: [] };
+  const calls: Calls = { tokenRequests: [], deleted: [], trackLists: 0 };
   const authed = (request: Request) => request.headers.get("authorization") === "Bearer play-token";
   server.use(
     http.post(TOKEN_URI, async ({ request }) => {
@@ -111,6 +119,20 @@ function playHandlers(
       const list = (opts.apks ?? []).map((versionCode) => ({ versionCode, binary: { sha1: "x" } }));
       return HttpResponse.json(list.length ? { apks: list } : {});
     }),
+    http.get(`${BASE}/edits/edit-1/tracks`, ({ request }) => {
+      if (!authed(request)) return new HttpResponse(null, { status: 401 });
+      calls.trackLists++;
+      return HttpResponse.json({
+        kind: "androidpublisher#tracksListResponse",
+        tracks: Object.entries(opts.tracks ?? {}).map(([track, releases]) => ({
+          track,
+          releases: releases.map((codes) => ({
+            status: "completed",
+            ...(codes.length ? { versionCodes: codes.map(String) } : {}),
+          })),
+        })),
+      });
+    }),
     http.delete(`${BASE}/edits/edit-1`, ({ request }) => {
       calls.deleted.push(request.headers.get("authorization") ?? "");
       return new HttpResponse(null, { status: opts.deleteStatus ?? 204 });
@@ -119,13 +141,25 @@ function playHandlers(
   return calls;
 }
 
-const check = (buildNumber: number | null, offset = 0) => ({
+const check = (buildNumber: number | null, offset = 0, tracks?: string[]) => ({
   packageName: PKG,
   version: "1.5.0",
   buildNumber,
   offset,
   target: "android",
+  ...(tracks ? { tracks } : {}),
 });
+
+/** A phone app on the regular tracks and a TV app on its form-factor track, one package. */
+const sharedPackage = {
+  bundles: [289, 218_344_512, 10_000_001],
+  tracks: {
+    internal: [[218_344_512]],
+    production: [[289]],
+    "tv:internal": [[10_000_001]],
+    "tv:production": [],
+  },
+};
 
 describe("verifyPlay", () => {
   it("is not published when the store's highest versionCode is lower, and deletes the edit", async () => {
@@ -270,6 +304,79 @@ describe("verifyPlay", () => {
         makeCtx({ LAUNCHSET_PLAY_SERVICE_ACCOUNT_JSON: '{"client_email":"x"}' }),
       ),
     ).rejects.toThrow(/missing private_key/);
+  });
+
+  it("doesn't list tracks without store.tracks", async () => {
+    const calls = playHandlers({ bundles: [100], tracks: { internal: [[100]] } });
+    await verifyPlay(check(300), makeCtx({ LAUNCHSET_PLAY_SERVICE_ACCOUNT_JSON: accountJson }));
+    expect(calls.trackLists).toBe(0);
+  });
+
+  describe("with store.tracks", () => {
+    const ctx = () => makeCtx({ LAUNCHSET_PLAY_SERVICE_ACCOUNT_JSON: accountJson });
+
+    it("only compares with the versionCodes on those tracks", async () => {
+      const calls = playHandlers(sharedPackage);
+      const result = await verifyPlay(check(10_100_001, 0, ["tv:internal"]), ctx());
+      expect(result.alreadyPublished).toBe(false);
+      expect(result.message).toContain(
+        "Google Play (com.example.app, track tv:internal): highest versionCode is 10000001, below this run's 10100001",
+      );
+      expect(result.message).toContain(
+        "only tv:internal count; the package's highest versionCode is 218344512",
+      );
+      expect(calls.trackLists).toBe(1);
+      expect(calls.deleted).toEqual(["Bearer play-token"]);
+    });
+
+    it("counts every release of every listed track", async () => {
+      playHandlers({
+        bundles: [5, 7, 9],
+        tracks: { "tv:internal": [[5], [7]], "tv:production": [[9]], internal: [] },
+      });
+      await expect(
+        verifyPlay(check(8, 0, ["tv:internal", "tv:production"]), ctx()),
+      ).rejects.toThrow(
+        /Google Play \(com.example.app, tracks tv:internal, tv:production\) already has versionCode 9, which is >= this run's build number 8/,
+      );
+    });
+
+    it("fails when a listed track is ahead", async () => {
+      playHandlers(sharedPackage);
+      await expect(verifyPlay(check(10_000_000, 0, ["tv:internal"]), ctx())).rejects.toThrow(
+        /already has versionCode 10000001, which is >= this run's build number 10000000/,
+      );
+    });
+
+    it("is not published on an empty track", async () => {
+      playHandlers(sharedPackage);
+      const result = await verifyPlay(check(1_000, 0, ["tv:production"]), ctx());
+      expect(result).toMatchObject({ alreadyPublished: false });
+      expect(result.message).toContain("no builds yet");
+    });
+
+    it("is already published when the versionCode is on a listed track", async () => {
+      playHandlers(sharedPackage);
+      const result = await verifyPlay(check(10_000_001, 0, ["tv:internal"]), ctx());
+      expect(result.alreadyPublished).toBe(true);
+      expect(result.message).not.toContain("isn't in a current release");
+    });
+
+    it("is already published when the versionCode is anywhere in the package, and says so", async () => {
+      // A retry after a newer release replaced this build on the track: Play keeps the bundle.
+      playHandlers({ bundles: [100, 200], tracks: { "tv:internal": [[200]] } });
+      const result = await verifyPlay(check(100, 0, ["tv:internal"]), ctx());
+      expect(result.alreadyPublished).toBe(true);
+      expect(result.message).toContain("isn't in a current release of tv:internal");
+    });
+
+    it("names the app's tracks when a listed track doesn't exist, and deletes the edit", async () => {
+      const calls = playHandlers(sharedPackage);
+      await expect(verifyPlay(check(10_100_001, 0, ["tv-internal"]), ctx())).rejects.toThrow(
+        /has no track "tv-internal" \(store\.tracks .*\)\. Its tracks: internal, production, tv:internal, tv:production\./,
+      );
+      expect(calls.deleted).toEqual(["Bearer play-token"]);
+    });
   });
 
   it("fails clearly for a null (eas) build number, before any request", async () => {

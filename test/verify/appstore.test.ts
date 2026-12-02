@@ -201,6 +201,30 @@ describe("verifyAppStore", () => {
     expect(result.message).toContain("ignored 4 non-iOS build(s)");
   });
 
+  it("compares with the builds of store.platform only", async () => {
+    // An Apple TV app with universal purchase shares the iPhone app's record.
+    ascHandlers([
+      ["218344512", "3.0.13"],
+      ["10000001", "1.0.0", "TV_OS"],
+      ["10000101", "1.0.1", "TV_OS"],
+    ]);
+    const tv = { ...check(10_000_201, "1.0.2"), platform: "tvos" as const };
+    const result = await verifyAppStore(tv, makeCtx(env));
+    expect(result.alreadyPublished).toBe(false);
+    expect(result.message).toContain(
+      "App Store Connect (app 1234567890, tvOS): highest build is 10000101, below this run's 10000201",
+    );
+    expect(result.message).toContain("ignored 1 non-tvOS build(s)");
+
+    const retry = { ...check(10_000_101, "1.0.1"), platform: "tvos" as const };
+    expect((await verifyAppStore(retry, makeCtx(env))).alreadyPublished).toBe(true);
+
+    // The iPhone app isn't held back by the TV app's numbers either way.
+    const phone = await verifyAppStore(check(218_400_000, "3.0.14"), makeCtx(env));
+    expect(phone.message).toContain("highest build is 218344512");
+    expect(phone.message).toContain("ignored 2 non-iOS build(s)");
+  });
+
   it("refuses a next page outside the App Store Connect API", async () => {
     server.use(
       http.get(`${ASC_API}/builds`, () =>

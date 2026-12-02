@@ -54,13 +54,13 @@ See [Build numbers](/guides/build-numbers/).
 
 ## Verify against App Store Connect
 
-`verify: ["store"]` needs `store.appId`, the numeric Apple ID of the app. It lists the app's iOS builds, takes the highest build number, and decides:
+`verify: ["store"]` needs `store.appId`, the numeric Apple ID of the app. It lists the app's builds for one platform (`store.platform`, default `ios`), takes the highest build number, and decides:
 
 - The same build number under the same marketing version exists: `already-published` is `true`.
 - The same number under another version, or a higher number: the step fails and suggests a `buildNumber.offset`.
 - Otherwise: `already-published` is `false`.
 
-Builds for tvOS, visionOS and macOS in the same app record are ignored. The step needs three secrets, set from an App Store Connect API key:
+Builds for the record's other platforms are ignored. One record can hold iOS, tvOS, visionOS and macOS builds, each with its own build numbers: an Apple TV app with universal purchase shares the iPhone app's record. For the Apple TV app's target, set `store: { appId: "1234567890", platform: "tvos" }`. The step needs three secrets, set from an App Store Connect API key:
 
 | Secret | Value |
 | --- | --- |

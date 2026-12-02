@@ -3,15 +3,17 @@
  * pagination), take the max build `version`, compared numerically (it's a string, and
  * the API's sort order isn't numeric). Auth: ES256 JWT from an App Store Connect API key.
  *
- * Only iOS builds count. One app record can also hold tvOS, visionOS and macOS (incl.
- * Mac Catalyst) builds, with their own build numbers. Each build's preReleaseVersion
- * carries the `platform`; the filtering happens here, on the client, rather than with
- * `filter[preReleaseVersion.platform]`, so a filter the API silently ignored could never
- * let other platforms through. A build whose platform is unknown still counts (counting
- * too much can only cause a false "store is ahead", never a duplicate upload).
+ * Only builds of the target's platform count (`store.platform`, default iOS). One app record
+ * can hold iOS, tvOS, visionOS and macOS (incl. Mac Catalyst) builds, with their own build
+ * numbers: an Apple TV app with universal purchase shares the iPhone app's record. Each
+ * build's preReleaseVersion carries the `platform`; the filtering happens here, on the
+ * client, rather than with `filter[preReleaseVersion.platform]`, so a filter the API silently
+ * ignored could never let other platforms through. A build whose platform is unknown still
+ * counts (counting too much can only cause a false "store is ahead", never a duplicate upload).
  */
 
 import { importPKCS8, SignJWT } from "jose";
+import type { ApplePlatform } from "../core/config/schema.ts";
 import { decodeSecret, errorDetail, missingEnv, paren, readJson, send } from "./http.ts";
 import {
   compareBuildVersions,
@@ -33,12 +35,19 @@ const TOKEN_LIFETIME_SECONDS = 15 * 60;
 /** Safety stop for pagination (200 builds per page). */
 const MAX_PAGES = 500;
 const API = "App Store Connect";
-/** `platform` of an iOS preReleaseVersion. */
-const IOS = "IOS";
+/** `platform` of a preReleaseVersion in the API, and the name for messages. */
+const PLATFORMS: Record<ApplePlatform, { api: string; name: string }> = {
+  ios: { api: "IOS", name: "iOS" },
+  tvos: { api: "TV_OS", name: "tvOS" },
+  visionos: { api: "VISION_OS", name: "visionOS" },
+  macos: { api: "MAC_OS", name: "macOS" },
+};
 
 export interface AppStoreCheck extends StoreCheck {
   /** Numeric Apple ID of the app. */
   appId: string;
+  /** Whose builds count; default `ios`. */
+  platform?: ApplePlatform;
 }
 
 /** Normalize the private key: raw PEM, PEM with literal `\n`, base64 PEM, or base64 DER body. */
@@ -131,7 +140,11 @@ export async function verifyAppStore(
   check: AppStoreCheck,
   ctx: VerifyContext,
 ): Promise<VerifyResult> {
-  const store = `App Store Connect (app ${check.appId})`;
+  const platform = PLATFORMS[check.platform ?? "ios"];
+  const store =
+    check.platform && check.platform !== "ios"
+      ? `App Store Connect (app ${check.appId}, ${platform.name})`
+      : `App Store Connect (app ${check.appId})`;
   const ours = requireBuildNumber(check, store);
   const token = await createAscToken(ctx);
   const headers = { authorization: `Bearer ${token}`, accept: "application/json" };
@@ -171,7 +184,7 @@ export async function verifyAppStore(
     for (const build of page.data ?? []) {
       const relation = build.relationships?.preReleaseVersion?.data;
       const preRelease = relation ? versions.get(relation.id) : undefined;
-      if (preRelease?.platform && preRelease.platform !== IOS) {
+      if (preRelease?.platform && preRelease.platform !== platform.api) {
         otherPlatforms++;
         continue;
       }
@@ -208,6 +221,6 @@ export async function verifyAppStore(
     notes.push(`build ${ours} exists for version ${sameNumberVersion}, not ${check.version}`);
   }
   if (ignored > 0) notes.push(`ignored ${ignored} build(s) without a numeric version`);
-  if (otherPlatforms > 0) notes.push(`ignored ${otherPlatforms} non-iOS build(s)`);
+  if (otherPlatforms > 0) notes.push(`ignored ${otherPlatforms} non-${platform.name} build(s)`);
   return decideStore(check, ours, { store, unit: "build", numbers, exact, notes });
 }

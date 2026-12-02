@@ -49,12 +49,22 @@ async function runCheck(
   if (kind === "store" && target.type === "android") {
     if (!target.store) throw missingConfig(target.name, "store.packageName");
     const { verifyPlay } = await import("./play.ts");
-    return verifyPlay({ ...store, packageName: target.store.packageName }, ctx);
+    return verifyPlay(
+      {
+        ...store,
+        packageName: target.store.packageName,
+        ...(target.store.tracks ? { tracks: target.store.tracks } : {}),
+      },
+      ctx,
+    );
   }
   if (kind === "store" && target.type === "ios") {
     if (!target.store) throw missingConfig(target.name, "store.appId");
     const { verifyAppStore } = await import("./appstore.ts");
-    return verifyAppStore({ ...store, appId: target.store.appId }, ctx);
+    return verifyAppStore(
+      { ...store, appId: target.store.appId, platform: target.store.platform },
+      ctx,
+    );
   }
   if (kind === "registry" && target.type === "docker") {
     const docker = run.target.docker;

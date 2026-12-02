@@ -92,10 +92,12 @@ The minimum offset is the current offset, plus how far the store is ahead, plus 
 
 The store is not a source of numbers. It is a safety check. `launchset verify --target <name>` runs in the build job, before the upload:
 
-1. It fetches the highest build number in the store. Google Play: open an edit, list bundles and APKs, take the highest `versionCode`, delete the edit. App Store Connect: list the app's iOS builds and take the highest build number.
+1. It fetches the highest build number in the store. Google Play: open an edit, list bundles and APKs, take the highest `versionCode`, delete the edit. With `store.tracks`, only the releases on those tracks count. App Store Connect: list the app's builds for `store.platform` (iOS by default) and take the highest build number.
 2. If this exact build already exists for this version: `already-published=true`. The workflow skips the upload and goes to `mark`. This covers "the upload worked, but the job failed before marking".
 3. If the store's highest number is greater than or equal to ours: the step fails and says which number the store has.
 4. Otherwise `already-published=false`.
+
+Two apps on one store listing, like a phone app and its Android TV or Apple TV app, can each number their builds in their own range. Tell `verify` which builds belong to the target, or the app with the lower numbers fails step 3: `store.tracks` on Google Play ([Several apps on one Play listing](/targets/android/#several-apps-on-one-play-listing)), `store.platform` on App Store Connect ([iOS](/targets/ios/#verify-against-app-store-connect)).
 
 Credentials are secrets you pass to the `verify` step as environment variables:
 

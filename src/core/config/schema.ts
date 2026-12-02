@@ -275,10 +275,24 @@ const androidSourceSchema = z.discriminatedUnion("kind", [
 const androidTargetSchema = z.strictObject({
   type: z.literal("android"),
   source: androidSourceSchema,
-  store: z.strictObject({ packageName: nonEmpty }).optional(),
+  store: z
+    .strictObject({
+      packageName: nonEmpty,
+      /**
+       * The Play tracks this target releases to (`internal`, `tv:internal`, …). When set, the
+       * store-ahead check only looks at these tracks, so apps that share the package on other
+       * tracks (an Android TV or Wear OS app on its own form-factor track) don't count.
+       */
+      tracks: z.array(nonEmpty).min(1, "expected at least one track name").optional(),
+    })
+    .optional(),
   verify: z.array(z.literal("store")).default([]),
   ...commonTargetFields,
 });
+
+/** The App Store Connect platforms an `ios` target can be checked against. */
+export const APPLE_PLATFORMS = ["ios", "tvos", "visionos", "macos"] as const;
+export type ApplePlatform = (typeof APPLE_PLATFORMS)[number];
 
 const xcodeTargets = z.array(nonEmpty).min(1, "expected at least one Xcode target name");
 
@@ -319,7 +333,14 @@ const iosTargetSchema = z.strictObject({
   type: z.literal("ios"),
   source: iosSourceSchema,
   store: z
-    .strictObject({ appId: z.string().regex(/^\d+$/, "expected the numeric Apple ID of the app") })
+    .strictObject({
+      appId: z.string().regex(/^\d+$/, "expected the numeric Apple ID of the app"),
+      /**
+       * Which platform's builds of the app record the check compares with. One record can hold
+       * iOS, tvOS, visionOS and macOS builds (universal purchase), each with its own numbers.
+       */
+      platform: z.enum(APPLE_PLATFORMS).default("ios"),
+    })
     .optional(),
   verify: z.array(z.literal("store")).default([]),
   ...commonTargetFields,

@@ -73,7 +73,7 @@ gh secret set LAUNCHSET_PLAY_SERVICE_ACCOUNT_JSON --repo acme/app < service-acco
 
 ## 6. Configure the workflow
 
-1. Set `store.packageName` and `verify: ["store"]` on the `android` target. See [Android](/targets/android/#verify-against-google-play).
+1. Set `store.packageName` and `verify: ["store"]` on the `android` target. See [Android](/targets/android/#verify-against-google-play). When another app shares the package on its own tracks (an Android TV app on `tv:internal`, next to the phone app), also set `store.tracks`: see [Several apps on one Play listing](/targets/android/#several-apps-on-one-play-listing).
 2. Put the keystore, Gradle and upload steps from [Workflow recipes](/guides/recipes/#android-with-gradle) into the release and preview workflows, and delete the failing **Build steps missing (android)** step.
 3. Make `app/build.gradle` read the signing values from the environment (the recipe shows how).
 4. Run a [preview build](/store-pipelines/#test-with-a-preview-build). A `preview` goes to the **internal** track.

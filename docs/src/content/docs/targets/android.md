@@ -81,6 +81,24 @@ See [Build numbers](/guides/build-numbers/).
 - If the store's highest number is greater than or equal to ours: the step fails and suggests a `buildNumber.offset`.
 - Otherwise: `already-published` is `false`.
 
+### Several apps on one Play listing
+
+A package can hold more than one app, each on its own tracks: a phone app on `internal` and `production`, and its Android TV or Wear OS app on a form-factor track such as `tv:internal`. Play only needs every `versionCode` to be unique in the package, so each app can number its builds in its own range, but by default `verify` compares with the highest number in the whole package and stops the app with the lower numbers. List the tracks a target releases to in `store.tracks`, and the "store is ahead" check only looks at the releases on those tracks:
+
+```ts
+tv: {
+  type: "android",
+  source: { kind: "gradle", file: "app/build.gradle.kts" },
+  verify: ["store"],
+  store: { packageName: "com.acme.app", tracks: ["tv:internal", "tv:production"] },
+}
+```
+
+- List every track the target's builds go to (one per channel, if your upload step picks the track from `LAUNCHSET_CHANNEL`).
+- A track name the app doesn't have is an error that lists the names it does have. Form-factor tracks carry a prefix, like `tv:internal` or `wear:production`.
+- "Already published" still looks at the whole package, so a retry after a newer release replaced the build on its track is recognized. Keep the apps' number ranges apart: a number the other app already used counts as published too.
+- Put your upload step's track (fastlane `supply --track tv:internal`) in the target's job. launchset doesn't upload.
+
 The secret `LAUNCHSET_PLAY_SERVICE_ACCOUNT_JSON` holds the service account's JSON key. `verify` also accepts a base64-encoded copy, but store it **raw** when the upload step (fastlane `supply`, `SUPPLY_JSON_KEY_DATA`) uses the same secret. The generated workflow passes it to the `verify` step. How to create it: [Google Play pipeline](/store-pipelines/google-play/).
 
 ## Build steps
