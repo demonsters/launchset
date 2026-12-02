@@ -7,8 +7,9 @@
  */
 
 import { existsSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { gitlabSettings, targetShell } from "../core/config/schema.ts";
 import { ciFromEnv, ciProfile } from "../core/hosts.ts";
 import type { Plan } from "../core/types.ts";
@@ -22,7 +23,7 @@ import {
   renderChildPipeline,
 } from "../templates/gitlab-child.ts";
 import { psQuote } from "../templates/gitlab-yaml.ts";
-import { ciEnabled, ciFileName, ciFilePath } from "./ci-files.ts";
+import { ciEnabled, ciFileName, ciFilePath, readCiFile, writeCiFile } from "./ci-files.ts";
 import type { CliIo } from "./io.ts";
 import { emit, type GlobalOpts } from "./run.ts";
 
@@ -134,14 +135,22 @@ export function renderPowerShell(variables: Record<string, string>): string {
   return `\uFEFF${POWERSHELL_HEADER}\n${lines.length > 0 ? `${lines.join("\n")}\n` : ""}`;
 }
 
-async function readIfExists(path: string): Promise<string> {
-  return existsSync(path) ? readFile(path, "utf8") : "";
+/** Whether a plan file already holds this plan (same JSON; formatting and key order aside). */
+export function samePlan(existing: string, plan: string): boolean {
+  if (existing.trim() === "") return false;
+  try {
+    return isDeepStrictEqual(JSON.parse(existing), JSON.parse(plan));
+  } catch {
+    return false;
+  }
 }
 
 /**
  * Write plan.json, the dotenv file and the shell file for one command's result (merging with
- * what earlier commands of the job wrote). With `report`, a dotenv file over GitLab's limits is
- * a warning (it is uploaded as a dotenv report), else a debug note.
+ * what earlier commands of the job wrote). plan.json is left alone when it already holds the
+ * plan: commands that only pass it on (stamp, verify, mark, finalize) don't touch the parent
+ * job's artifact. With `report`, a dotenv file over GitLab's limits is a warning (it is
+ * uploaded as a dotenv report), else a debug note.
  */
 export async function writeCiFiles(
   io: CliIo,
@@ -152,16 +161,18 @@ export async function writeCiFiles(
 ): Promise<void> {
   const plan = outputs.plan;
   if (plan !== undefined && plan !== "") {
-    await writeFile(ciFilePath(io, "plan"), `${plan}\n`, "utf8");
+    // A plan.json it can't read is simply replaced.
+    const existing = await readCiFile(io, "plan").catch(() => "");
+    if (!samePlan(existing, plan)) await writeCiFile(io, "plan", `${plan}\n`);
   }
 
   const variables = ciVariables(outputs, env);
 
   const shellPath = ciFilePath(io, "shell");
-  const shell = mergeVariables(parseShell(await readIfExists(shellPath)), variables);
-  await writeFile(shellPath, renderShell(shell), "utf8");
+  const shell = mergeVariables(parseShell(await readCiFile(io, "shell")), variables);
+  await writeCiFile(io, "shell", renderShell(shell));
   // The same variables for PowerShell runners (launchset.sh holds the merged set).
-  await writeFile(ciFilePath(io, "powershell"), renderPowerShell(shell), "utf8");
+  await writeCiFile(io, "powershell", renderPowerShell(shell));
 
   const dotenvPath = ciFilePath(io, "dotenv");
   const safe: Record<string, string> = {};
@@ -174,11 +185,11 @@ export async function writeCiFiles(
       safe[name] = value;
     }
   }
-  const existing = parseDotenv(await readIfExists(dotenvPath));
+  const existing = parseDotenv(await readCiFile(io, "dotenv"));
   for (const name of stale) delete existing[name];
   const dotenv = mergeVariables(existing, safe);
   const text = renderDotenv(dotenv);
-  await writeFile(dotenvPath, text, "utf8");
+  await writeCiFile(io, "dotenv", text);
 
   const count = Object.keys(dotenv).length;
   const bytes = Buffer.byteLength(text, "utf8");
@@ -316,6 +327,6 @@ export async function writeChildPipeline(
 ): Promise<void> {
   if (!ciEnabled(io, opts) || ciSystemOf(context) !== "gitlab-ci") return;
   const content = await childPipelineFor(io, context, request);
-  await writeFile(ciFilePath(io, "child"), content, "utf8");
+  await writeCiFile(io, "child", content);
   printChild(io, ciFileName(io, "child"), content);
 }
