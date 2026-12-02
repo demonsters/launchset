@@ -10,5 +10,8 @@
     # prerelease's notes compare with the base branch.
     GIT_DEPTH: "0"
     LAUNCHSET_CLI: @@cli_spec@@
+  # No cache: a `default: cache` of the targets file or gitlab.include would restore files into
+  # the checkout, and finalize's changelog backport needs a clean working tree.
+  cache: []
   before_script:
     @@install@@

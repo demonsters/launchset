@@ -1,4 +1,8 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: the tests compare shell ${VAR:-} expansions
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import picomatch from "picomatch";
 import { describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
@@ -14,6 +18,7 @@ import {
   branchCondition,
   branchGlobRe2,
   GitLabReference,
+  INSTALL_LINES,
   labelRe2,
   maintenanceRe2,
   parseGitLabYaml,
@@ -250,7 +255,7 @@ describe("renderGitLabCi", () => {
       LAUNCHSET_CLI: `launchset@${packageVersion()}`,
     });
     expect(cli.before_script).toEqual([
-      'command -v launchset >/dev/null 2>&1 || npm install --global --no-fund --no-audit --loglevel=error "$LAUNCHSET_CLI"',
+      'case "$LAUNCHSET_CLI" in *@[0-9]*) [ "$(launchset --version 2>/dev/null)" = "${LAUNCHSET_CLI##*@}" ] ;; *) command -v launchset >/dev/null 2>&1 ;; esac || npm install --global --no-fund --no-audit --loglevel=error "$LAUNCHSET_CLI"',
       "launchset --version",
     ]);
     // A `default: cache` must not restore files into the checkout (they'd make it dirty).
@@ -734,4 +739,38 @@ describe("the commented cd line of a Flutter target", () => {
       expect(parseYaml(item)).toEqual([`cd '${dir}'`]);
     }
   });
+});
+
+describe("the install line", () => {
+  /** What the sh install line does with `$LAUNCHSET_CLI`, given an installed version (if any). */
+  function install(spec: string, installed: string | undefined): string {
+    const bin = mkdtempSync(join(tmpdir(), "launchset-install-"));
+    const stub = (name: string, body: string) => {
+      writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`);
+      chmodSync(join(bin, name), 0o755);
+    };
+    stub("npm", 'echo "installs $6"');
+    if (installed) stub("launchset", `echo ${installed}`);
+    const line = INSTALL_LINES[0] as string;
+    const out = execFileSync("/bin/sh", ["-ec", line], {
+      env: { PATH: `${bin}:/usr/bin:/bin`, LAUNCHSET_CLI: spec },
+      encoding: "utf8",
+    });
+    return out.trim() || "skips";
+  }
+
+  it.skipIf(process.platform === "win32")(
+    "installs the pinned version unless the runner has exactly that one",
+    () => {
+      expect(install("launchset@1.4.0", undefined)).toBe("installs launchset@1.4.0");
+      expect(install("launchset@1.4.0", "1.4.0")).toBe("skips");
+      // A runner that kept an older launchset (a shell executor) gets the pinned one.
+      expect(install("launchset@1.4.0", "1.3.2")).toBe("installs launchset@1.4.0");
+      expect(install("@demonsters/launchset@1.2.0", "1.2.0")).toBe("skips");
+      // No exact version: any launchset on the PATH will do.
+      expect(install("launchset@latest", "1.3.2")).toBe("skips");
+      expect(install("https://example.com/launchset.tgz", "1.3.2")).toBe("skips");
+      expect(install("launchset@latest", undefined)).toBe("installs launchset@latest");
+    },
+  );
 });

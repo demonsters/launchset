@@ -20,6 +20,7 @@ interface Job {
   needs?: unknown[];
   variables?: Record<string, string>;
   before_script?: string[];
+  cache?: unknown;
   script?: (string | GitLabReference)[];
 }
 
@@ -91,7 +92,7 @@ describe("renderChildPipeline", () => {
     const lines = script.filter((line): line is string => typeof line === "string");
     expect(lines[0]).toBe('cd "$CI_PROJECT_DIR"');
     expect(lines).toContain(
-      'command -v launchset >/dev/null 2>&1 || npm install --global --no-fund --no-audit --loglevel=error "$LAUNCHSET_CLI"',
+      'case "$LAUNCHSET_CLI" in *@[0-9]*) [ "$(launchset --version 2>/dev/null)" = "${LAUNCHSET_CLI##*@}" ] ;; *) command -v launchset >/dev/null 2>&1 ;; esac || npm install --global --no-fund --no-audit --loglevel=error "$LAUNCHSET_CLI"',
     );
     expect(lines.slice(3)).toEqual([
       "launchset stamp --target web --plan @plan.json --ci",
@@ -122,6 +123,8 @@ describe("renderChildPipeline", () => {
     expect(finalize.script).toEqual(["launchset finalize --plan @plan.json --ci"]);
     expect(job(doc, ".launchset_cli").variables?.GIT_DEPTH).toBe("0");
     expect(job(doc, ".launchset_cli").image).toBe("node:24");
+    // A `default: cache` of the included files must not restore files into finalize's checkout.
+    expect(job(doc, ".launchset_cli").cache).toEqual([]);
   });
 
   // Jobs without rules get GitLab's default only: [branches, tags], and an MR pipeline's ref
@@ -407,7 +410,7 @@ describe("renderChildPipeline: PowerShell targets (gitlab.shell)", () => {
     const windows = job(doc, "build-windows");
     expect(strings(windows)).toEqual([
       "Set-Location -LiteralPath $env:CI_PROJECT_DIR",
-      `if (-not (Get-Command launchset -ErrorAction SilentlyContinue)) { npm install --global --no-fund --no-audit --loglevel=error "$env:LAUNCHSET_CLI"; ${check} }`,
+      `if (-not (Get-Command launchset -ErrorAction SilentlyContinue) -or ($env:LAUNCHSET_CLI -match '@(\\d[^@]*)$' -and "$(launchset --version)" -ne $Matches[1])) { npm install --global --no-fund --no-audit --loglevel=error "$env:LAUNCHSET_CLI"; ${check} }`,
       'if (-not (Get-Command launchset -ErrorAction SilentlyContinue)) { $env:Path = "$(npm prefix --global);$env:Path" }',
       `launchset --version; ${check}`,
       `git checkout --quiet --detach ${SHA}; ${check}`,

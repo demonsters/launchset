@@ -1,4 +1,4 @@
-import { realpathSync } from "node:fs";
+import { chmodSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { exitCodeFor, reportError, UsageError } from "../../src/cli/errors.ts";
@@ -68,6 +68,29 @@ describe("error reporting", () => {
     expect(report(Object.assign(new Error("odd"), { hint: "try this" }))).toBe(
       "error: odd\nhint: try this\n",
     );
+  });
+
+  it("explains file system errors instead of calling them a bug", () => {
+    const denied = Object.assign(
+      new Error("EACCES: permission denied, open '/builds/app/plan.json'"),
+      { code: "EACCES", errno: -13, syscall: "open", path: "/builds/app/plan.json" },
+    );
+    const out = report(denied);
+    expect(out).toContain("error: EACCES: permission denied, open '/builds/app/plan.json'\n");
+    expect(out).toContain("hint: The user running launchset can't access /builds/app/plan.json");
+    expect(out).not.toContain("bug");
+    const full = Object.assign(new Error("ENOSPC: no space left on device, write"), {
+      code: "ENOSPC",
+      syscall: "write",
+    });
+    expect(report(full)).toContain("hint: The disk is full");
+    // Other system errors may still be launchset's fault.
+    const missing = Object.assign(new Error("ENOENT: no such file or directory, open 'x'"), {
+      code: "ENOENT",
+      syscall: "open",
+      path: "x",
+    });
+    expect(report(missing)).toContain("looks like a bug");
   });
 
   it("maps only usage errors to exit code 2", () => {
@@ -182,4 +205,26 @@ describe("plan --preview writes nothing", () => {
     expect(f.repo.git("ls-remote", "--tags", "origin")).not.toContain("alpha");
     expect(f.repo.git("tag", "--list", "v1.5.0-alpha.*")).toBe("");
   });
+});
+
+describe("file system errors in CI", () => {
+  // Root can write anything: this needs a non-root user (a CI job whose image runs as another
+  // user than the one that owns the checkout).
+  it.skipIf(process.getuid?.() === 0)(
+    "stamp names a build file it can't write and says why",
+    async () => {
+      const f = fixtureRepo();
+      const plan = (await cli(["plan", "--target", "ios"], { cwd: f.dir })).stdout;
+      const file = join(f.dir, "ios/Version.xcconfig");
+      chmodSync(file, 0o444);
+      const r = await cli(["stamp", "--target", "ios", "--plan", plan], {
+        cwd: f.dir,
+        env: { NO_COLOR: "1" },
+      });
+      expect(r.code).toBe(1);
+      expect(r.stderr).toContain("EACCES: permission denied");
+      expect(r.stderr).toContain(`hint: The user running launchset can't access ${file}`);
+      expect(r.stderr).not.toContain("looks like a bug");
+    },
+  );
 });
