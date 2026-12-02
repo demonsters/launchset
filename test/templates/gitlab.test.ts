@@ -21,6 +21,7 @@ import {
   INSTALL_LINES,
   labelRe2,
   maintenanceRe2,
+  POWERSHELL_INSTALL_LINES,
   parseGitLabYaml,
   re2Escape,
   yamlScalar,
@@ -254,10 +255,7 @@ describe("renderGitLabCi", () => {
       GIT_DEPTH: "0",
       LAUNCHSET_CLI: `launchset@${packageVersion()}`,
     });
-    expect(cli.before_script).toEqual([
-      'case "$LAUNCHSET_CLI" in *@[0-9]*.[0-9]*.[0-9]*) [ "$(launchset --version 2>/dev/null)" = "${LAUNCHSET_CLI##*@}" ] ;; *) command -v launchset >/dev/null 2>&1 ;; esac || npm install --global --no-fund --no-audit --loglevel=error "$LAUNCHSET_CLI" || { command -v launchset >/dev/null 2>&1 && echo "warning: could not install $LAUNCHSET_CLI, so this job runs launchset $(launchset --version) from the PATH" >&2; }',
-      "launchset --version",
-    ]);
+    expect(cli.before_script).toEqual(INSTALL_LINES);
     // A `default: cache` must not restore files into the checkout (they'd make it dirty).
     expect(cli.cache).toEqual([]);
     for (const name of ["launchset-check", "launchset-release", "launchset-preview-plan"]) {
@@ -774,11 +772,48 @@ describe("the install line", () => {
       expect(does("launchset@1.4.0-beta.1", "1.4.0-beta.1")).toBe("skips");
       expect(does("@demonsters/launchset@1.2.0", "1.2.0")).toBe("skips");
       // No exact version (a tag, a range, a URL): any launchset on the PATH will do.
-      for (const spec of ["launchset@latest", "launchset@1", "launchset@1.x", "launchset@^1.2.0"]) {
+      for (const spec of [
+        "launchset@latest",
+        "launchset@1",
+        "launchset@1.x",
+        "launchset@^1.2.0",
+        "launchset@1.2.3 || 2.0.0",
+        "launchset@1.2.3 - 1.9.9",
+        "https://example.com/pkg@1.2.3",
+      ]) {
         expect(does(spec, "1.3.2")).toBe("skips");
       }
       expect(does("https://example.com/launchset.tgz", "1.3.2")).toBe("skips");
       expect(does("launchset@latest", undefined)).toBe("installs launchset@latest");
+    },
+  );
+
+  const hasPwsh = spawnSync("pwsh", ["-Version"]).status === 0;
+  it.skipIf(!hasPwsh)(
+    "honors ranges, case-sensitive pins and install failures in PowerShell",
+    () => {
+      function run(spec: string, cli: boolean, npm: boolean) {
+        const script = [
+          "$ErrorActionPreference = 'Stop'",
+          "$env:PATH = ''",
+          cli ? "function launchset { $global:LASTEXITCODE = 0; '1.2.3-beta' }" : "",
+          npm ? "function npm { $global:LASTEXITCODE = 0; 'install called' }" : "",
+          ...POWERSHELL_INSTALL_LINES,
+        ].join("\n");
+        return spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command", script], {
+          env: { ...process.env, LAUNCHSET_CLI: spec },
+          encoding: "utf8",
+        });
+      }
+      const range = run("launchset@1.2.3 - 1.9.9", true, true);
+      expect(range.status).toBe(0);
+      expect(range.stdout).not.toContain("install called");
+      const pin = run("@scope/launchset@1.2.3-BETA", true, true);
+      expect(pin.stdout).toContain("install called");
+      const fallback = run("launchset@2.0.0", true, false);
+      expect(fallback.status).toBe(0);
+      expect(fallback.stdout).toContain("could not install launchset@2.0.0");
+      expect(run("launchset@2.0.0", false, false).status).not.toBe(0);
     },
   );
 

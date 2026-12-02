@@ -9,7 +9,12 @@ import {
   inspectTargetJobs,
   renderChildPipeline,
 } from "../../src/templates/gitlab-child.ts";
-import { GitLabReference, parseGitLabYaml } from "../../src/templates/gitlab-yaml.ts";
+import {
+  GitLabReference,
+  INSTALL_LINES,
+  POWERSHELL_INSTALL_LINES,
+  parseGitLabYaml,
+} from "../../src/templates/gitlab-yaml.ts";
 
 interface Job {
   extends?: string;
@@ -91,9 +96,7 @@ describe("renderChildPipeline", () => {
     const script = web.script ?? [];
     const lines = script.filter((line): line is string => typeof line === "string");
     expect(lines[0]).toBe('cd "$CI_PROJECT_DIR"');
-    expect(lines).toContain(
-      'case "$LAUNCHSET_CLI" in *@[0-9]*.[0-9]*.[0-9]*) [ "$(launchset --version 2>/dev/null)" = "${LAUNCHSET_CLI##*@}" ] ;; *) command -v launchset >/dev/null 2>&1 ;; esac || npm install --global --no-fund --no-audit --loglevel=error "$LAUNCHSET_CLI" || { command -v launchset >/dev/null 2>&1 && echo "warning: could not install $LAUNCHSET_CLI, so this job runs launchset $(launchset --version) from the PATH" >&2; }',
-    );
+    expect(lines.slice(1, 3)).toEqual(INSTALL_LINES);
     expect(lines.slice(3)).toEqual([
       "launchset stamp --target web --plan @plan.json --ci",
       ". ./launchset.sh",
@@ -410,9 +413,7 @@ describe("renderChildPipeline: PowerShell targets (gitlab.shell)", () => {
     const windows = job(doc, "build-windows");
     expect(strings(windows)).toEqual([
       "Set-Location -LiteralPath $env:CI_PROJECT_DIR",
-      `if (-not (Get-Command launchset -ErrorAction SilentlyContinue) -or ($env:LAUNCHSET_CLI -match '@(\\d+\\.\\d+\\.\\d+[^@]*)$' -and "$(launchset --version)" -ne $Matches[1])) { npm install --global --no-fund --no-audit --loglevel=error "$env:LAUNCHSET_CLI"; if ($LASTEXITCODE -ne 0) { if (-not (Get-Command launchset -ErrorAction SilentlyContinue)) { exit $LASTEXITCODE }; Write-Warning "could not install $env:LAUNCHSET_CLI, so this job runs launchset $(launchset --version) from the PATH" } }`,
-      'if (-not (Get-Command launchset -ErrorAction SilentlyContinue)) { $env:Path = "$(npm prefix --global);$env:Path" }',
-      `launchset --version; ${check}`,
+      ...POWERSHELL_INSTALL_LINES,
       `git checkout --quiet --detach ${SHA}; ${check}`,
       `launchset stamp --target windows --plan '@plan.json' --ci; ${check}`,
       ". ./launchset.ps1",

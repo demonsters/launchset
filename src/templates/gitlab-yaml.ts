@@ -215,6 +215,12 @@ export function defaultCliSpec(): string {
   return version === "unknown" ? CLI_PACKAGE : `${CLI_PACKAGE}@${version}`;
 }
 
+// Keep the package and version anchored so ranges and tarball URLs use the CLI on PATH.
+// This expression is shared by POSIX grep -E and PowerShell -match.
+const PACKAGE_NAME = "[A-Za-z0-9_~-][A-Za-z0-9._~-]*";
+const VERSION_SUFFIX = "[A-Za-z0-9-]+([.][A-Za-z0-9-]+)*";
+const EXACT_CLI_SPEC = `^(@${PACKAGE_NAME}/)?${PACKAGE_NAME}@([0-9]+[.][0-9]+[.][0-9]+(-${VERSION_SUFFIX})?([+]${VERSION_SUFFIX})?)$`;
+
 /**
  * The script lines that install the CLI (`$LAUNCHSET_CLI`) unless the runner already has it: the
  * exact version when `$LAUNCHSET_CLI` names one (`launchset@1.4.0`), else (a tag, a range, a
@@ -225,8 +231,14 @@ export function defaultCliSpec(): string {
  * failure fails the job.
  */
 export const INSTALL_LINES = [
-  // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion, not a JS template.
-  'case "$LAUNCHSET_CLI" in *@[0-9]*.[0-9]*.[0-9]*) [ "$(launchset --version 2>/dev/null)" = "${LAUNCHSET_CLI##*@}" ] ;; *) command -v launchset >/dev/null 2>&1 ;; esac || npm install --global --no-fund --no-audit --loglevel=error "$LAUNCHSET_CLI" || { command -v launchset >/dev/null 2>&1 && echo "warning: could not install $LAUNCHSET_CLI, so this job runs launchset $(launchset --version) from the PATH" >&2; }',
+  [
+    `if printf '%s\\n' "$LAUNCHSET_CLI" | grep -Eq '${EXACT_CLI_SPEC}'; then`,
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: POSIX parameter expansion.
+    '[ "$(launchset --version 2>/dev/null)" = "${LAUNCHSET_CLI##*@}" ];',
+    "else command -v launchset >/dev/null 2>&1; fi",
+    '|| npm install --global --no-fund --no-audit --loglevel=error "$LAUNCHSET_CLI"',
+    '|| { command -v launchset >/dev/null 2>&1 && echo "warning: could not install $LAUNCHSET_CLI, so this job runs launchset $(launchset --version) from the PATH" >&2; }',
+  ].join(" "),
   "launchset --version",
 ];
 
@@ -268,7 +280,13 @@ const PS_FIND = "Get-Command launchset -ErrorAction SilentlyContinue";
  * `launchset` is found.
  */
 export const POWERSHELL_INSTALL_LINES = [
-  `if (-not (${PS_FIND}) -or ($env:LAUNCHSET_CLI -match '@(\\d+\\.\\d+\\.\\d+[^@]*)$' -and "$(launchset --version)" -ne $Matches[1])) { npm install --global --no-fund --no-audit --loglevel=error "$env:LAUNCHSET_CLI"; if ($LASTEXITCODE -ne 0) { if (-not (${PS_FIND})) { exit $LASTEXITCODE }; Write-Warning "could not install $env:LAUNCHSET_CLI, so this job runs launchset $(launchset --version) from the PATH" } }`,
+  [
+    `if (-not (${PS_FIND}) -or ($env:LAUNCHSET_CLI -match '${EXACT_CLI_SPEC}' -and "$(launchset --version)" -cne $Matches[2])) {`,
+    'try { npm install --global --no-fund --no-audit --loglevel=error "$env:LAUNCHSET_CLI"; $installFailed = $LASTEXITCODE -ne 0 }',
+    `catch { if (-not (${PS_FIND})) { throw }; Write-Warning $_; $installFailed = $true };`,
+    `if ($installFailed) { if (-not (${PS_FIND})) { exit $LASTEXITCODE };`,
+    'Write-Warning "could not install $env:LAUNCHSET_CLI, so this job runs launchset $(launchset --version) from the PATH" } }',
+  ].join(" "),
   `if (-not (${PS_FIND})) { $env:Path = "$(npm prefix --global);$env:Path" }`,
   psChecked("launchset --version"),
 ];
