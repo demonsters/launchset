@@ -85,7 +85,7 @@ gh secret set LAUNCHSET_ASC_PRIVATE_KEY --repo acme/app < AuthKey_XXXXXXXXXX.p8
 
 ## 7. Configure the workflow
 
-1. Set `store.appId` and `verify: ["store"]` on the `ios` target. See [iOS](/targets/ios/#verify-against-app-store-connect). For an Apple TV, Vision Pro or Mac app in the same app record, also set `store.platform` (`tvos`, `visionos`, `macos`).
+1. Set `store.appId` and `verify: ["store"]` on the `ios` target. See [iOS](/targets/ios/#verify-against-app-store-connect). For an Apple TV, Vision Pro or Mac app in the same app record, also set `store.platform` (`tvos`, `visionos`, `macos`), and build and upload for that platform: see the [Apple TV note](/guides/recipes/#ios-upload-to-testflight-with-fastlane) in the recipes.
 2. Put the signing, archive, export and fastlane upload steps from [Workflow recipes](/guides/recipes/#ios-with-xcodebuild) into the release and preview workflows (the generated workflow has the archive and upload steps as comments), and delete the failing **Build steps missing (ios)** step.
 3. Set the app target to **manual signing** with the profile name from step 4 in Xcode (**Signing & Capabilities**, untick *Automatically manage signing*). Use the team ID in `ExportOptions.plist` (**Membership details** in the developer account).
 4. Run a [preview build](/store-pipelines/#test-with-a-preview-build).

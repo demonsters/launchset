@@ -1,12 +1,24 @@
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { type ResolvedTarget, resolveConfig } from "../../src/core/config/schema.ts";
 import type { TargetPlan } from "../../src/core/types.ts";
+import { verifyAppStore } from "../../src/verify/appstore.ts";
 import { VerifyError, verifyTarget } from "../../src/verify/index.ts";
+import { verifyPlay } from "../../src/verify/play.ts";
 import { compareBuildVersions, parseBuildVersion, roundUpOffset } from "../../src/verify/store.ts";
 import { makeCtx, tempDir, useServer } from "./helpers.ts";
+
+// The real checks, wrapped so a test can see what verifyTarget passed them.
+vi.mock("../../src/verify/play.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/verify/play.ts")>();
+  return { ...actual, verifyPlay: vi.fn(actual.verifyPlay) };
+});
+vi.mock("../../src/verify/appstore.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/verify/appstore.ts")>();
+  return { ...actual, verifyAppStore: vi.fn(actual.verifyAppStore) };
+});
 
 const server = useServer();
 
@@ -131,6 +143,46 @@ describe("verifyTarget", () => {
         makeCtx(),
       ),
     ).rejects.toThrow(/LAUNCHSET_PLAY_SERVICE_ACCOUNT_JSON/);
+  });
+});
+
+describe("store settings reach the checks", () => {
+  it("passes store.tracks to the Google Play check", async () => {
+    vi.mocked(verifyPlay).mockClear();
+    const android = resolved("android", {
+      type: "android",
+      source: { kind: "expo" },
+      store: { packageName: "com.example", tracks: ["tv:internal"] },
+      verify: ["store"],
+    });
+    await expect(
+      verifyTarget(
+        android,
+        { version: "1.5.0", target: plan("android", { type: "android" }) },
+        makeCtx(),
+      ),
+    ).rejects.toThrow(/LAUNCHSET_PLAY_SERVICE_ACCOUNT_JSON/);
+    expect(vi.mocked(verifyPlay).mock.calls[0]?.[0]).toMatchObject({
+      packageName: "com.example",
+      tracks: ["tv:internal"],
+    });
+  });
+
+  it("passes store.platform to the App Store Connect check, iOS by default", async () => {
+    vi.mocked(verifyAppStore).mockClear();
+    for (const store of [{ appId: "123", platform: "tvos" }, { appId: "123" }]) {
+      const ios = resolved("ios", {
+        type: "ios",
+        source: { kind: "expo" },
+        store,
+        verify: ["store"],
+      });
+      await expect(
+        verifyTarget(ios, { version: "1.5.0", target: plan("ios", { type: "ios" }) }, makeCtx()),
+      ).rejects.toThrow(/LAUNCHSET_ASC_KEY_ID/);
+    }
+    const calls = vi.mocked(verifyAppStore).mock.calls.map(([check]) => check.platform);
+    expect(calls).toEqual(["tvos", "ios"]);
   });
 });
 

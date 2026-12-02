@@ -38,6 +38,7 @@ import {
   iosProject,
   iosScheme,
   isNpmTarget,
+  playTrackPrefix,
   type RenderedFile,
   readTemplateFile,
   registryOf,
@@ -319,6 +320,7 @@ function targetJob(
         package_name:
           (target.type === "android" ? target.store?.packageName : undefined) ??
           "<your.package.name>",
+        track_prefix: playTrackPrefix(target),
       },
       file,
     );
@@ -334,6 +336,7 @@ function targetJob(
           android_image_tag: ANDROID_IMAGE_TAG,
           cd_android_dir: yamlScalar(`cd ${shellWord(androidDir(target))}`),
           package_name: target.store?.packageName ?? "<your.package.name>",
+          track_prefix: playTrackPrefix(target),
         },
         "targets/android.yml",
       );

@@ -88,7 +88,9 @@ A package can hold more than one app, each on its own tracks: a phone app on `in
 ```ts
 tv: {
   type: "android",
-  source: { kind: "gradle", file: "app/build.gradle.kts" },
+  source: { kind: "gradle", file: "tv/app/build.gradle.kts" },
+  // A range of its own, above the phone app's numbers (see the last point below).
+  buildNumber: { offset: 1_000_000_000 },
   verify: ["store"],
   store: { packageName: "com.acme.app", tracks: ["tv:internal", "tv:production"] },
 }
@@ -96,8 +98,8 @@ tv: {
 
 - List every track the target's builds go to (one per channel, if your upload step picks the track from `LAUNCHSET_CHANNEL`).
 - A track name the app doesn't have is an error that lists the names it does have. Form-factor tracks carry a prefix, like `tv:internal` or `wear:production`.
-- "Already published" still looks at the whole package, so a retry after a newer release replaced the build on its track is recognized. Keep the apps' number ranges apart: a number the other app already used counts as published too.
-- Put your upload step's track (fastlane `supply --track tv:internal`) in the target's job. launchset doesn't upload.
+- "Already published" still looks at the whole package, so a retry after a newer release replaced the build on its track is recognized. A number that is in a current release on a track `store.tracks` doesn't list is an error: either the build was promoted to a track you didn't list (add it), or the other app took the number. Keep the apps' number ranges apart, for example with a `buildNumber.offset` on one of them.
+- Your upload step picks the track (fastlane `supply --track tv:internal`); launchset doesn't upload. The example upload step that `init` generates uses the tracks' shared prefix (`tv:production`, `tv:beta`, `tv:internal`) when `store.tracks` is set before you run it.
 
 The secret `LAUNCHSET_PLAY_SERVICE_ACCOUNT_JSON` holds the service account's JSON key. `verify` also accepts a base64-encoded copy, but store it **raw** when the upload step (fastlane `supply`, `SUPPLY_JSON_KEY_DATA`) uses the same secret. The generated workflow passes it to the `verify` step. How to create it: [Google Play pipeline](/store-pipelines/google-play/).
 

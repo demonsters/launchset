@@ -62,8 +62,12 @@ function playHandlers(
     apks?: number[];
     bundlesStatus?: number;
     deleteStatus?: number;
-    /** Track name → the versionCodes of each of its releases (sent as strings, like Play). */
-    tracks?: Record<string, number[][]>;
+    /**
+     * Track name → the versionCodes of each of its releases (sent as strings, like Play; an
+     * empty release has no versionCodes field). `null`: the track has no `releases` key.
+     */
+    tracks?: Record<string, number[][] | null>;
+    tracksStatus?: number;
   } = {},
 ): Calls {
   const calls: Calls = { tokenRequests: [], deleted: [], trackLists: 0 };
@@ -122,14 +126,24 @@ function playHandlers(
     http.get(`${BASE}/edits/edit-1/tracks`, ({ request }) => {
       if (!authed(request)) return new HttpResponse(null, { status: 401 });
       calls.trackLists++;
+      if (opts.tracksStatus) {
+        return HttpResponse.json(
+          { error: { code: opts.tracksStatus, message: "Backend error", status: "INTERNAL" } },
+          { status: opts.tracksStatus },
+        );
+      }
       return HttpResponse.json({
         kind: "androidpublisher#tracksListResponse",
         tracks: Object.entries(opts.tracks ?? {}).map(([track, releases]) => ({
           track,
-          releases: releases.map((codes) => ({
-            status: "completed",
-            ...(codes.length ? { versionCodes: codes.map(String) } : {}),
-          })),
+          ...(releases
+            ? {
+                releases: releases.map((codes) => ({
+                  status: "completed",
+                  ...(codes.length ? { versionCodes: codes.map(String) } : {}),
+                })),
+              }
+            : {}),
         })),
       });
     }),
@@ -368,6 +382,32 @@ describe("verifyPlay", () => {
       const result = await verifyPlay(check(100, 0, ["tv:internal"]), ctx());
       expect(result.alreadyPublished).toBe(true);
       expect(result.message).toContain("isn't in a current release of tv:internal");
+    });
+
+    it("fails when the versionCode belongs to a release on a track it doesn't list", async () => {
+      // Overlapping ranges: the phone app already released this number on internal.
+      const calls = playHandlers(sharedPackage);
+      await expect(verifyPlay(check(218_344_512, 0, ["tv:internal"]), ctx())).rejects.toThrow(
+        /versionCode 218344512 is already used by a release on internal, which store\.tracks doesn't list\. If that is this target's own build .*add the track to store\.tracks\. Otherwise .*buildNumber\.offset/,
+      );
+      expect(calls.deleted).toEqual(["Bearer play-token"]);
+    });
+
+    it("reads tracks without releases and releases without versionCodes", async () => {
+      playHandlers({
+        bundles: [40],
+        tracks: { "tv:internal": [[], [40]], "tv:production": null, internal: [[]] },
+      });
+      const result = await verifyPlay(check(50, 0, ["tv:internal", "tv:production"]), ctx());
+      expect(result.message).toContain("highest versionCode is 40, below this run's 50");
+    });
+
+    it("deletes the edit when listing tracks fails, and reports the HTTP status", async () => {
+      const calls = playHandlers({ bundles: [40], tracksStatus: 503 });
+      await expect(verifyPlay(check(50, 0, ["tv:internal"]), ctx())).rejects.toThrow(
+        /listing tracks .* failed with HTTP 503/,
+      );
+      expect(calls.deleted).toEqual(["Bearer play-token"]);
     });
 
     it("names the app's tracks when a listed track doesn't exist, and deletes the edit", async () => {

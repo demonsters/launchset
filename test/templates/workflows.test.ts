@@ -7,6 +7,7 @@ import { resolveConfig } from "../../src/core/config/schema.ts";
 import {
   branchGlobExpression,
   fillTemplate,
+  playTrackPrefix,
   renderWorkflows,
   templatesDir,
 } from "../../src/templates/workflows.ts";
@@ -350,6 +351,7 @@ describe("launchset-release.yml", () => {
     expect(text).toContain("working-directory: apps/mobile/android");
     expect(text).toContain('-project "apps/mobile/ios/App.xcodeproj"');
     expect(text).toContain('--package_name "com.demonsters.app"');
+    expect(text).toContain("channel == 'release' && 'production' ||");
     // Secrets by name only.
     expect(text).not.toMatch(/(password|secret|key)\w*: ["']?[A-Za-z0-9+/=]{20,}/i);
   });
@@ -756,6 +758,36 @@ describe("build-step guard", () => {
     // It runs before `mark`, so a target without build steps never gets a marker.
     const names = steps.map((s) => s.name ?? s.run ?? "");
     expect(names.indexOf("Build steps missing (web)")).toBeLessThan(names.length - 1);
+  });
+});
+
+describe("Play track prefix", () => {
+  const android = (tracks?: string[]) =>
+    resolveConfig({
+      targets: {
+        tv: {
+          type: "android",
+          source: { kind: "gradle", file: "tv/app/build.gradle.kts" },
+          store: { packageName: "com.acme.app", ...(tracks ? { tracks } : {}) },
+        },
+      },
+    });
+
+  it("is the shared form-factor prefix of store.tracks, else empty", () => {
+    const prefix = (tracks?: string[]) =>
+      playTrackPrefix(android(tracks).targets.tv as Parameters<typeof playTrackPrefix>[0]);
+    expect(prefix()).toBe("");
+    expect(prefix(["internal", "production"])).toBe("");
+    expect(prefix(["tv:internal", "tv:production"])).toBe("tv:");
+    expect(prefix(["tv:internal", "internal"])).toBe("");
+    expect(prefix(["tv:internal", "wear:internal"])).toBe("");
+  });
+
+  it("sends the example upload to the target's form-factor tracks", () => {
+    const { text } = render(android(["tv:internal", "tv:production"])).release;
+    expect(text).toContain(
+      "channel == 'release' && 'tv:production' || (steps.stamp.outputs.channel == 'prerelease' && 'tv:beta' || 'tv:internal')",
+    );
   });
 });
 

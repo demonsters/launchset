@@ -172,7 +172,7 @@ export async function verifyPlay(check: PlayCheck, ctx: VerifyContext): Promise<
   const editUrl = `${base}/edits/${encodeURIComponent(edit.id)}`;
 
   let uploaded: string[];
-  let onTracks: string[] | undefined;
+  let releases: TrackReleases[] | undefined;
   let deleteWarning: string | undefined;
   try {
     // allSettled: every request finishes before the edit is deleted, even if one fails.
@@ -191,24 +191,35 @@ export async function verifyPlay(check: PlayCheck, ctx: VerifyContext): Promise<
     uploaded = versionCodes(
       [...(bundles.bundles ?? []), ...(apks.apks ?? [])].map((e) => e.versionCode),
     );
-    if (tracks) onTracks = trackVersionCodes(tracksResult.value ?? {}, tracks, check.packageName);
+    if (tracks) releases = readTracks(tracksResult.value ?? {}, tracks, check.packageName);
   } finally {
     deleteWarning = await deleteEdit(ctx, editUrl, auth);
   }
 
   const exact = uploaded.some((n) => Number(n) === ours);
   const notes: string[] = [];
-  if (onTracks) {
+  let onTracks: string[] | undefined;
+  if (tracks && releases) {
+    const listed = tracks.join(", ");
+    onTracks = releases.filter((r) => tracks.includes(r.track)).flatMap((r) => r.codes);
     if (exact && !onTracks.some((n) => Number(n) === ours)) {
+      const elsewhere = releases
+        .filter((r) => !tracks.includes(r.track) && r.codes.some((n) => Number(n) === ours))
+        .map((r) => r.track);
+      if (elsewhere.length > 0) {
+        // Not this target's release (as far as store.tracks says): skipping the upload would
+        // mark a build as shipped that was never uploaded.
+        throw new VerifyError(
+          `${store}: versionCode ${ours} is already used by a release on ${elsewhere.join(", ")}, which store.tracks doesn't list. If that is this target's own build (promoted to another track), add the track to store.tracks. Otherwise another app of this package took the number: give the apps separate ranges with buildNumber.offset.`,
+        );
+      }
       notes.push(
-        `it isn't in a current release of ${tracks?.join(", ")}: a newer release replaced it, or another app of this package uploaded it`,
+        `it isn't in a current release of ${listed}: a newer release replaced it, or it was never released`,
       );
     }
     const highestOverall = highest(uploaded);
     if (highestOverall !== undefined && highestOverall > (highest(onTracks) ?? 0)) {
-      notes.push(
-        `only ${tracks?.join(", ")} count; the package's highest versionCode is ${highestOverall}`,
-      );
+      notes.push(`only ${listed} count; the package's highest versionCode is ${highestOverall}`);
     }
   }
   if (deleteWarning) notes.push(deleteWarning);
@@ -232,19 +243,33 @@ function highest(numbers: string[]): number | undefined {
   return values.length > 0 ? Math.max(...values) : undefined;
 }
 
+interface TrackReleases {
+  track: string;
+  /** The versionCodes of the track's current releases (any status). */
+  codes: string[];
+}
+
 /**
- * The versionCodes in the releases (any status) of the wanted tracks. A wanted track that the
- * app doesn't have is an error that names the tracks it does have: a typo must not turn the
- * check into "no builds yet".
+ * Every track of the app with the versionCodes of its current releases. A wanted track that
+ * the app doesn't have is an error that names the tracks it does have: a typo must not turn
+ * the check into "no builds yet".
  */
-function trackVersionCodes(
+function readTracks(
   response: TracksResponse,
   wanted: string[],
   packageName: string,
-): string[] {
-  const all = (response.tracks ?? []).filter(
-    (t): t is { track: string; releases?: { versionCodes?: unknown }[] } =>
-      typeof t.track === "string",
+): TrackReleases[] {
+  const all = (response.tracks ?? []).flatMap((t) =>
+    typeof t.track === "string"
+      ? [
+          {
+            track: t.track,
+            codes: (Array.isArray(t.releases) ? t.releases : []).flatMap((r) =>
+              versionCodes(Array.isArray(r?.versionCodes) ? r.versionCodes : []),
+            ),
+          },
+        ]
+      : [],
   );
   const missing = wanted.filter((name) => !all.some((t) => t.track === name));
   if (missing.length > 0) {
@@ -253,13 +278,7 @@ function trackVersionCodes(
       `${API}: ${packageName} has no track ${missing.map((m) => `"${m}"`).join(" or ")} (store.tracks in the launchset config). Its tracks: ${names.length > 0 ? names.join(", ") : "none"}. Use the names as listed; form-factor tracks carry a prefix, like "tv:internal" or "wear:production".`,
     );
   }
-  return all
-    .filter((t) => wanted.includes(t.track))
-    .flatMap((t) =>
-      (t.releases ?? []).flatMap((r) =>
-        versionCodes(Array.isArray(r.versionCodes) ? r.versionCodes : []),
-      ),
-    );
+  return all;
 }
 
 /** Delete the edit. A failure is only a warning: edits expire on their own. */
