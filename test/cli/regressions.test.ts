@@ -91,6 +91,13 @@ describe("error reporting", () => {
       path: "x",
     });
     expect(report(missing)).toContain("looks like a bug");
+    // A permission error that isn't about a file (a socket) gets no file hint.
+    const socket = Object.assign(new Error("listen EACCES: permission denied 0.0.0.0:80"), {
+      code: "EACCES",
+      syscall: "listen",
+      address: "0.0.0.0",
+    });
+    expect(report(socket)).not.toContain("can't access");
   });
 
   it("maps only usage errors to exit code 2", () => {

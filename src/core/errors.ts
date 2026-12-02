@@ -58,20 +58,23 @@ const EMBEDDED_HINT = /\nHint: /;
 
 /**
  * The hint for a file system error that comes from where launchset runs, not from launchset:
- * no permission (in CI, a checkout or artifact owned by another user than the job's image runs
- * as), a read-only file system, a full disk. Undefined for other errors, `ENOENT` included (a
- * missing file may well be launchset's mistake).
+ * no permission for a file (in CI, a checkout or artifact owned by another user than the job's
+ * image runs as), a read-only file system, a full disk. Undefined for other errors: `ENOENT` (a
+ * missing file may well be launchset's mistake), and a permission error without a file (a
+ * socket).
  */
 export function systemErrorHint(error: unknown): string | undefined {
   if (typeof error !== "object" || error === null) return undefined;
   const { code, path } = error as { code?: unknown; path?: unknown };
-  const where = typeof path === "string" && path !== "" ? path : "a file it needs";
+  const file = typeof path === "string" && path !== "" ? path : undefined;
   switch (code) {
     case "EACCES":
     case "EPERM":
-      return `The user running launchset can't access ${where} (no permission for the file or its folder). In CI this happens when the checkout or an artifact belongs to another user than the one the job runs as: run the job as that user, or make the files writable for it.`;
+      return file
+        ? `The user running launchset can't access ${file} (no permission for the file or its folder). In CI this happens when the checkout or an artifact belongs to another user than the one the job runs as: run the job as that user, or make the files writable for it.`
+        : undefined;
     case "EROFS":
-      return `The file system is read-only, so launchset can't change ${where}.`;
+      return file ? `The file system is read-only, so launchset can't change ${file}.` : undefined;
     case "ENOSPC":
     case "EDQUOT":
       return "The disk is full (or over its quota). Free some space where launchset runs, then run it again.";

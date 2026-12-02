@@ -1,6 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: the tests compare shell ${VAR:-} expansions
-import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import picomatch from "picomatch";
@@ -255,7 +255,7 @@ describe("renderGitLabCi", () => {
       LAUNCHSET_CLI: `launchset@${packageVersion()}`,
     });
     expect(cli.before_script).toEqual([
-      'case "$LAUNCHSET_CLI" in *@[0-9]*) [ "$(launchset --version 2>/dev/null)" = "${LAUNCHSET_CLI##*@}" ] ;; *) command -v launchset >/dev/null 2>&1 ;; esac || npm install --global --no-fund --no-audit --loglevel=error "$LAUNCHSET_CLI"',
+      'case "$LAUNCHSET_CLI" in *@[0-9]*.[0-9]*.[0-9]*) [ "$(launchset --version 2>/dev/null)" = "${LAUNCHSET_CLI##*@}" ] ;; *) command -v launchset >/dev/null 2>&1 ;; esac || npm install --global --no-fund --no-audit --loglevel=error "$LAUNCHSET_CLI" || { command -v launchset >/dev/null 2>&1 && echo "warning: could not install $LAUNCHSET_CLI, so this job runs launchset $(launchset --version) from the PATH" >&2; }',
       "launchset --version",
     ]);
     // A `default: cache` must not restore files into the checkout (they'd make it dirty).
@@ -742,35 +742,58 @@ describe("the commented cd line of a Flutter target", () => {
 });
 
 describe("the install line", () => {
-  /** What the sh install line does with `$LAUNCHSET_CLI`, given an installed version (if any). */
-  function install(spec: string, installed: string | undefined): string {
+  /**
+   * What the sh install line does with `$LAUNCHSET_CLI`, given an installed version (if any) and
+   * whether `npm install` works: "installs <spec>" or "skips", and the job's exit code and stderr.
+   */
+  function install(spec: string, installed: string | undefined, npmWorks = true) {
     const bin = mkdtempSync(join(tmpdir(), "launchset-install-"));
     const stub = (name: string, body: string) => {
       writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`);
       chmodSync(join(bin, name), 0o755);
     };
-    stub("npm", 'echo "installs $6"');
+    stub("npm", npmWorks ? 'echo "installs $6"' : 'echo "npm error EACCES" >&2; exit 243');
     if (installed) stub("launchset", `echo ${installed}`);
     const line = INSTALL_LINES[0] as string;
-    const out = execFileSync("/bin/sh", ["-ec", line], {
+    const r = spawnSync("/bin/sh", ["-ec", line], {
       env: { PATH: `${bin}:/usr/bin:/bin`, LAUNCHSET_CLI: spec },
       encoding: "utf8",
     });
-    return out.trim() || "skips";
+    rmSync(bin, { recursive: true, force: true });
+    return { out: r.stdout.trim() || "skips", code: r.status, stderr: r.stderr };
   }
+  const does = (spec: string, installed: string | undefined) => install(spec, installed).out;
 
   it.skipIf(process.platform === "win32")(
     "installs the pinned version unless the runner has exactly that one",
     () => {
-      expect(install("launchset@1.4.0", undefined)).toBe("installs launchset@1.4.0");
-      expect(install("launchset@1.4.0", "1.4.0")).toBe("skips");
+      expect(does("launchset@1.4.0", undefined)).toBe("installs launchset@1.4.0");
+      expect(does("launchset@1.4.0", "1.4.0")).toBe("skips");
       // A runner that kept an older launchset (a shell executor) gets the pinned one.
-      expect(install("launchset@1.4.0", "1.3.2")).toBe("installs launchset@1.4.0");
-      expect(install("@demonsters/launchset@1.2.0", "1.2.0")).toBe("skips");
-      // No exact version: any launchset on the PATH will do.
-      expect(install("launchset@latest", "1.3.2")).toBe("skips");
-      expect(install("https://example.com/launchset.tgz", "1.3.2")).toBe("skips");
-      expect(install("launchset@latest", undefined)).toBe("installs launchset@latest");
+      expect(does("launchset@1.4.0", "1.3.2")).toBe("installs launchset@1.4.0");
+      expect(does("launchset@1.4.0-beta.1", "1.4.0-beta.1")).toBe("skips");
+      expect(does("@demonsters/launchset@1.2.0", "1.2.0")).toBe("skips");
+      // No exact version (a tag, a range, a URL): any launchset on the PATH will do.
+      for (const spec of ["launchset@latest", "launchset@1", "launchset@1.x", "launchset@^1.2.0"]) {
+        expect(does(spec, "1.3.2")).toBe("skips");
+      }
+      expect(does("https://example.com/launchset.tgz", "1.3.2")).toBe("skips");
+      expect(does("launchset@latest", undefined)).toBe("installs launchset@latest");
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "keeps a launchset it can't replace, with a warning, and fails without one",
+    () => {
+      // npm's global folder isn't writable for the job's user (installed by an admin).
+      const kept = install("launchset@1.4.0", "1.3.2", false);
+      expect(kept.code).toBe(0);
+      expect(kept.stderr).toContain(
+        "warning: could not install launchset@1.4.0, so this job runs launchset 1.3.2 from the PATH",
+      );
+      const none = install("launchset@1.4.0", undefined, false);
+      expect(none.code).not.toBe(0);
+      expect(none.stderr).toContain("npm error EACCES");
     },
   );
 });
