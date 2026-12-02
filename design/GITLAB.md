@@ -155,7 +155,8 @@ Renderers, written by `init` (phase 5): `renderGitLabCi()` in `src/templates/git
 - No CI/CD component for now (open decision 4): `init` will write plain YAML files, like the GitHub
   workflows. Each launchset job installs the CLI with npm
   (`npm install --global "$LAUNCHSET_CLI"`, default `launchset@<the version that rendered the
-  file>`; skipped when `launchset` is on the PATH; before 1.2 the package was the private
+  file>`; skipped when the runner already has that exact version, or any launchset when the spec
+  names none; a failed install falls back to a launchset on the PATH, with a warning; before 1.2 the package was the private
   `@demonsters/launchset`, installed with an `NPM_TOKEN`). The bundle targets Node 24, so every job that runs launchset needs Node 24+ and npm.
 - `.gitlab/launchset.yml` (launchset's jobs, included by `.gitlab-ci.yml`): `launchset-check` (MR
   pipelines into the base, maintenance and prerelease branches; not a fork MR's pipeline that
