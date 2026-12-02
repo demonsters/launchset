@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.3.3 (2026-12-02)
+
+### Patch changes
+- GitLab: a job installs `LAUNCHSET_CLI` unless the runner already has exactly that version. Before, any `launchset` on the `PATH` was used, so a runner that keeps npm's global folder between jobs (a shell executor, such as a self-managed Mac or Windows runner) kept running the first version it installed. ([#49](https://github.com/demonsters/launchset/pull/49), @rene-demonsters)
+    A spec without an exact version (`launchset@latest`) still uses any `launchset` on the `PATH`, and when the install fails but the runner has a `launchset`, the job warns and uses it.
+- A file launchset may not change (no permission, a read-only file system) or a full disk no longer ends in "this looks like a bug in launchset": the error comes with a hint on what to do, also in the GitHub Action's step error and job summary. ([#49](https://github.com/demonsters/launchset/pull/49), @rene-demonsters)
+- - GitLab runners keep their installed CLI when the requested package is a range or tarball URL. PowerShell also compares prerelease identifiers case-sensitively. ([#50](https://github.com/demonsters/launchset/pull/50), @rene-demonsters)
+  - PowerShell runners warn and use the installed CLI when npm is missing or throws during installation.
+- The GitLab iOS templates suggest `brew install node` for a self-managed Mac. Homebrew doesn't link `node@24` onto the `PATH`. ([#49](https://github.com/demonsters/launchset/pull/49), @rene-demonsters)
+- `--ci` no longer fails with `EACCES` on `plan.json` in GitLab build jobs whose image runs as a non-root user, such as `cimg/android` for Android targets. ([#47](https://github.com/demonsters/launchset/pull/47), @rene-demonsters)
+    `stamp`, `verify` and `mark` leave `plan.json` alone when it already holds the plan, and a `--ci` file the job's user can't write in place (an artifact the runner unpacked as root) is replaced instead. If its folder isn't writable either, the error names the file and what to do.
+- GitLab: `launchset-finalize` and `launchset-preview-comment` in the child pipeline no longer get a `default: cache` from `.gitlab/launchset-targets.yml` or a `gitlab.include` file. A restored cache made the checkout dirty, so the changelog backport of a maintenance release failed. ([#49](https://github.com/demonsters/launchset/pull/49), @rene-demonsters)
+
 ## 1.3.2 (2026-11-28)
 
 ### Patch changes
