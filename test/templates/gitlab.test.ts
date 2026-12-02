@@ -571,6 +571,23 @@ describe("the targets file", () => {
     expect(rendered.targets.text).toContain("LAUNCHSET_PLAY_SERVICE_ACCOUNT_JSON");
   });
 
+  it('android with verify: ["amazon"]: names the Amazon credentials', () => {
+    const config = resolveConfig({
+      targets: {
+        firetv: {
+          type: "android",
+          source: { kind: "gradle", file: "app/build.gradle" },
+          amazon: { appId: "amzn1.devportal.mobileapp.abc" },
+          verify: ["amazon"],
+        },
+      },
+    });
+    const text = render(config).targets.text;
+    expect(text).toContain("LAUNCHSET_AMAZON_CLIENT_ID");
+    expect(text).toContain("LAUNCHSET_AMAZON_CLIENT_SECRET");
+    expect(text).not.toContain("reads Google Play");
+  });
+
   it("ios: GitLab's hosted macOS runner tag and image", () => {
     const ios = job(targets, ".launchset-ios");
     expect(ios.tags).toEqual(["saas-macos-medium-m1"]);

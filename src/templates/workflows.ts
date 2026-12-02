@@ -288,6 +288,9 @@ function verifyEnv(targets: ResolvedTarget[]): string {
     if (target.type === "android" && target.verify.includes("store")) {
       keys.push("LAUNCHSET_PLAY_SERVICE_ACCOUNT_JSON");
     }
+    if (target.type === "android" && target.verify.includes("amazon")) {
+      keys.push("LAUNCHSET_AMAZON_CLIENT_ID", "LAUNCHSET_AMAZON_CLIENT_SECRET");
+    }
     if (target.type === "ios" && target.verify.includes("store")) {
       keys.push("LAUNCHSET_ASC_KEY_ID", "LAUNCHSET_ASC_ISSUER_ID", "LAUNCHSET_ASC_PRIVATE_KEY");
     }

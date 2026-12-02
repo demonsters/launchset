@@ -672,7 +672,7 @@ async function writeAll(
   const android = plan.targets.filter((t) => t.type === "android").map((t) => t.name);
   if (android.length > 0) {
     manualSteps.push(
-      `Optional: to check build numbers against Google Play (${android.join(", ")}), set store.packageName and verify: ["store"] on the target and add the ${secret} LAUNCHSET_PLAY_SERVICE_ACCOUNT_JSON.`,
+      `Optional: to check build numbers against Google Play (${android.join(", ")}), set store.packageName and verify: ["store"] on the target and add the ${secret} LAUNCHSET_PLAY_SERVICE_ACCOUNT_JSON. For an app on the Amazon Appstore (Fire TV, Fire tablets), add "amazon" to verify and the ${secrets} LAUNCHSET_AMAZON_CLIENT_ID and LAUNCHSET_AMAZON_CLIENT_SECRET.`,
     );
   }
   const ios = plan.targets.filter((t) => t.type === "ios").map((t) => t.name);

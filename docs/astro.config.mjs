@@ -106,7 +106,12 @@ export default defineConfig({
         },
         {
           label: "Store pipelines",
-          items: ["store-pipelines", "store-pipelines/apple", "store-pipelines/google-play"],
+          items: [
+            "store-pipelines",
+            "store-pipelines/apple",
+            "store-pipelines/google-play",
+            "store-pipelines/amazon-appstore",
+          ],
         },
         {
           label: "Reference",

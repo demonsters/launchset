@@ -130,6 +130,53 @@ gem "fastlane"
 
 A brand-new app that has never been released can only be uploaded as a draft: add `--release_status draft` until the first release is published in the Play Console.
 
+## Android upload to the Amazon Appstore
+
+For a Fire TV or Fire tablet target (`firetv` here, see [Amazon Appstore pipeline](/store-pipelines/amazon-appstore/)). The Amazon Appstore takes APKs, so build with `assembleRelease` (signed like the bundle above), and upload with the community plugin [`fastlane-plugin-amazon_appstore`](https://github.com/ntsk/fastlane-plugin-amazon_appstore):
+
+```ruby title="android/Gemfile"
+source "https://rubygems.org"
+gem "fastlane"
+gem "fastlane-plugin-amazon_appstore"
+```
+
+```yaml
+- name: Build the APK
+  if: matrix.target == 'firetv' && steps.verify.outputs.already-published != 'true'
+  working-directory: apps/mobile/android
+  run: ./gradlew assembleRelease
+  env:
+    ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/upload.keystore
+    ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+    ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+    ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+- uses: ruby/setup-ruby@v1
+  if: matrix.target == 'firetv' && steps.verify.outputs.already-published != 'true' && steps.stamp.outputs.channel == 'release'
+  with:
+    ruby-version: "3.3"
+    bundler-cache: true
+    working-directory: apps/mobile/android
+- name: Upload to the Amazon Appstore
+  if: matrix.target == 'firetv' && steps.verify.outputs.already-published != 'true' && steps.stamp.outputs.channel == 'release'
+  working-directory: apps/mobile/android
+  run: |
+    bundle exec fastlane run upload_to_amazon_appstore \
+      package_name:"com.acme.app" \
+      apk:"app/build/outputs/apk/release/app-release.apk" \
+      overwrite_upload:true \
+      skip_upload_changelogs:true
+  env:
+    AMAZON_APPSTORE_CLIENT_ID: ${{ secrets.LAUNCHSET_AMAZON_CLIENT_ID }}
+    AMAZON_APPSTORE_CLIENT_SECRET: ${{ secrets.LAUNCHSET_AMAZON_CLIENT_SECRET }}
+```
+
+The setup-java and keystore steps from [Android with Gradle](#android-with-gradle) come first, with `matrix.target == 'firetv'` in their `if:`.
+
+- The plugin replaces the APKs of the live version with the new one, submits the edit and sends it for review. The app needs one version uploaded by hand first.
+- `overwrite_upload:true` deletes an open draft edit first. Amazon allows only one, and its edits don't expire, so without it a draft left by a failed run blocks every later upload.
+- Only `release` uploads: the API can't reach a testing track. Previews and prereleases build the APK and stop there. Leave out the build step's channel condition too if you don't want those builds.
+- Without `skip_upload_changelogs`, the plugin reads release notes from `fastlane/metadata/android/<language>/changelogs/<versionCode>.txt` (or `default.txt`), and sends `-` when there are none.
+
 ## iOS with xcodebuild
 
 Runs on macOS. The generated workflow already sets `runs-on` to `macos-latest` for the iOS target. The `stamp` step has written the marketing version and build number into the Xcode project.
@@ -308,7 +355,7 @@ The generated `.gitlab/launchset-targets.yml` installs Flutter from its git repo
 
 ## The verify step's environment
 
-When a target has `verify: ["store"]`, give the `verify` step the credentials:
+When a target has `verify: ["store"]` or `verify: ["amazon"]`, give the `verify` step the credentials:
 
 ```yaml
 - id: verify
@@ -322,6 +369,8 @@ When a target has `verify: ["store"]`, give the `verify` step the credentials:
     LAUNCHSET_ASC_KEY_ID: ${{ secrets.LAUNCHSET_ASC_KEY_ID }}
     LAUNCHSET_ASC_ISSUER_ID: ${{ secrets.LAUNCHSET_ASC_ISSUER_ID }}
     LAUNCHSET_ASC_PRIVATE_KEY: ${{ secrets.LAUNCHSET_ASC_PRIVATE_KEY }}
+    LAUNCHSET_AMAZON_CLIENT_ID: ${{ secrets.LAUNCHSET_AMAZON_CLIENT_ID }}
+    LAUNCHSET_AMAZON_CLIENT_SECRET: ${{ secrets.LAUNCHSET_AMAZON_CLIENT_SECRET }}
 ```
 
 `launchset init` writes the right `env:` lines for the stores your config checks.

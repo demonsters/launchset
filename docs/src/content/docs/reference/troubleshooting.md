@@ -86,6 +86,8 @@ By design, pushes after the release commit don't retry. Re-run the failed job, s
 
 ## `Google Play ... already has versionCode ... Raise buildNumber.offset`
 
+The same message comes from `Amazon Appstore ...` for `verify: ["amazon"]`.
+
 The store has a build number that is greater than or equal to this run's. Set `buildNumber.offset` to the suggested value (rounded up from the minimum) in the config. See [Build numbers](/guides/build-numbers/).
 
 ## verify: `LAUNCHSET_PLAY_SERVICE_ACCOUNT_JSON isn't valid JSON ...` or `... needs the environment variable ...`

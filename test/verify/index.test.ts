@@ -4,6 +4,7 @@ import { HttpResponse, http } from "msw";
 import { describe, expect, it, vi } from "vitest";
 import { type ResolvedTarget, resolveConfig } from "../../src/core/config/schema.ts";
 import type { TargetPlan } from "../../src/core/types.ts";
+import { verifyAmazon } from "../../src/verify/amazon.ts";
 import { verifyAppStore } from "../../src/verify/appstore.ts";
 import { VerifyError, verifyTarget } from "../../src/verify/index.ts";
 import { verifyPlay } from "../../src/verify/play.ts";
@@ -14,6 +15,10 @@ import { makeCtx, tempDir, useServer } from "./helpers.ts";
 vi.mock("../../src/verify/play.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../src/verify/play.ts")>();
   return { ...actual, verifyPlay: vi.fn(actual.verifyPlay) };
+});
+vi.mock("../../src/verify/amazon.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/verify/amazon.ts")>();
+  return { ...actual, verifyAmazon: vi.fn(actual.verifyAmazon) };
 });
 vi.mock("../../src/verify/appstore.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../src/verify/appstore.ts")>();
@@ -166,6 +171,30 @@ describe("store settings reach the checks", () => {
       packageName: "com.example",
       tracks: ["tv:internal"],
     });
+  });
+
+  it("passes amazon.appId to the Amazon Appstore check, else store.packageName", async () => {
+    const run = { version: "1.5.0", target: plan("firetv", { type: "android" }) };
+    for (const [settings, appId] of [
+      [{ amazon: { appId: "amzn1.devportal.mobileapp.x" } }, "amzn1.devportal.mobileapp.x"],
+      [{ store: { packageName: "com.example" } }, "com.example"],
+    ] as const) {
+      vi.mocked(verifyAmazon).mockClear();
+      const target = resolved("firetv", {
+        type: "android",
+        source: { kind: "expo" },
+        ...settings,
+        verify: ["amazon"],
+      });
+      await expect(verifyTarget(target, run, makeCtx())).rejects.toThrow(
+        /LAUNCHSET_AMAZON_CLIENT_ID and LAUNCHSET_AMAZON_CLIENT_SECRET/,
+      );
+      expect(vi.mocked(verifyAmazon).mock.calls[0]?.[0]).toMatchObject({
+        appId,
+        buildNumber: 217_000_000,
+        target: "firetv",
+      });
+    }
   });
 
   it("passes store.platform to the App Store Connect check, iOS by default", async () => {

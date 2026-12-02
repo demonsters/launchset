@@ -13,7 +13,9 @@ import { verifyNpm } from "./npm.ts";
 import { verifyRegistry } from "./registry.ts";
 import { type VerifyContext, VerifyError, type VerifyResult } from "./types.ts";
 
-// The store checks (appstore.ts, play.ts) load jose; runCheck imports them on demand.
+// The store checks (amazon.ts, appstore.ts, play.ts) load on demand in runCheck (the
+// Apple and Google ones load jose).
+export type { AmazonCheck } from "./amazon.ts";
 export type { AppStoreCheck } from "./appstore.ts";
 export { type NpmCheck, packageUrl, parseNpmrc, readPackageInfo, verifyNpm } from "./npm.ts";
 export type { PlayCheck } from "./play.ts";
@@ -58,6 +60,12 @@ async function runCheck(
       ctx,
     );
   }
+  if (kind === "amazon" && target.type === "android") {
+    const appId = target.amazon?.appId ?? target.store?.packageName;
+    if (!appId) throw missingConfig(target.name, "amazon.appId (or store.packageName)", kind);
+    const { verifyAmazon } = await import("./amazon.ts");
+    return verifyAmazon({ ...store, appId }, ctx);
+  }
   if (kind === "store" && target.type === "ios") {
     if (!target.store) throw missingConfig(target.name, "store.appId");
     const { verifyAppStore } = await import("./appstore.ts");
@@ -83,13 +91,13 @@ async function runCheck(
     );
   }
   throw new VerifyError(
-    `verify: "${kind}" isn't supported for ${target.type} target "${target.name}". Use "store" for android/ios, "registry" for docker, "npm" for custom targets.`,
+    `verify: "${kind}" isn't supported for ${target.type} target "${target.name}". Use "store" for android/ios, "amazon" for android, "registry" for docker, "npm" for custom targets.`,
   );
 }
 
-function missingConfig(target: string, key: string): VerifyError {
+function missingConfig(target: string, key: string, kind = "store"): VerifyError {
   return new VerifyError(
-    `Target "${target}" has verify: ["store"] but no ${key}. Add ${key} to the target in the launchset config.`,
+    `Target "${target}" has verify: ["${kind}"] but no ${key}. Add ${key} to the target in the launchset config.`,
   );
 }
 

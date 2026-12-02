@@ -105,8 +105,9 @@ Credentials are secrets you pass to the `verify` step as environment variables:
 | --- | --- |
 | Google Play | `LAUNCHSET_PLAY_SERVICE_ACCOUNT_JSON` |
 | App Store Connect | `LAUNCHSET_ASC_KEY_ID`, `LAUNCHSET_ASC_ISSUER_ID`, `LAUNCHSET_ASC_PRIVATE_KEY` |
+| Amazon Appstore (`verify: ["amazon"]`, see [Amazon Appstore](/store-pipelines/amazon-appstore/)) | `LAUNCHSET_AMAZON_CLIENT_ID`, `LAUNCHSET_AMAZON_CLIENT_SECRET` |
 
-The generated workflow adds an `env:` block with the right secrets to the `verify` step when a target has `verify: ["store"]`. See [Store pipelines](/store-pipelines/) for how to create them.
+The generated workflow adds an `env:` block with the right secrets to the `verify` step when a target has `verify: ["store"]` or `verify: ["amazon"]`. See [Store pipelines](/store-pipelines/) for how to create them.
 
 Docker and npm have their own checks: see [Docker](/targets/docker/#verify) and [Custom](/targets/custom/#npm-packages). When a target has several `verify` entries, all must succeed, and the version counts as published only when every check agrees.
 
