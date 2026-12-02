@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.0 (2026-12-02)
+
+### Minor changes
+- Store checks for two apps on one store listing: `store.tracks` on an Android target limits the "store is ahead" check to the Play tracks that target releases to (for example `["tv:internal"]` for an Android TV app next to the phone app), and `store.platform` on an iOS target (`tvos`, `visionos`, `macos`) compares with that platform's builds in the App Store Connect record instead of the iOS ones. ([#51](https://github.com/demonsters/launchset/pull/51), @rene-demonsters)
+
 ## 1.3.3 (2026-12-02)
 
 ### Patch changes
