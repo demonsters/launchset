@@ -109,21 +109,24 @@ export async function mark(
   // A manual target marked by hand also updates its release. Everything that can fail without
   // changing anything (the token, the release lookup) runs before the marker is pushed: a run
   // that can't update the release must not leave a marker behind that says "shipped".
-  const releaseUpdate =
-    byHand && target.release === "manual"
-      ? await planReleaseUpdate(context, { target: target.name, version, marker, sha, options })
-      : undefined;
+  const manual = byHand && target.release === "manual";
+  const planInput = { target: target.name, version, marker, sha, options };
+  const preflight = manual ? await planReleaseUpdate(context, planInput) : undefined;
 
   const result = await ensureTag(context, marker, sha);
   const releaseUpdates: ExecutedAction[] = [];
   let releaseNote = "";
-  if (releaseUpdate) {
-    const { forge, finalized, tag, releaseName } = releaseUpdate;
+  if (preflight) {
+    const { tag, releaseName } = preflight;
     let executed: ExecutedAction[];
     try {
+      // Read the release again: another target's `mark` may have updated it during the push,
+      // and writing the body read before it would drop that update.
+      const { forge, finalized } = await planReleaseUpdate(context, planInput);
       ({ executed } = await executeFinalizeActions(context, forge, finalized.actions));
     } catch (error) {
-      throw releaseUpdateFailed(error, { marker, sha, tag, version, releaseName, result, options });
+      const pushed = await context.git.hasRemote();
+      throw releaseUpdateFailed(error, { marker, sha, tag, releaseName, result, pushed, options });
     }
     releaseUpdates.push(...executed);
     releaseNote =
@@ -214,26 +217,28 @@ function releaseUpdateFailed(
     marker: string;
     sha: string;
     tag: string;
-    version: string;
     releaseName: string;
     result: TagResult;
+    /** There is a remote, so a created marker was pushed (else it is a local tag). */
+    pushed: boolean;
     options: MarkOptions;
   },
 ): LaunchsetError {
-  const { marker, sha, tag, version, releaseName, result, options } = input;
+  const { marker, sha, tag, releaseName, result, pushed, options } = input;
   const { message, hint } = describeError(error);
-  const where = result === "created" ? "was pushed" : "already exists";
+  const where = result !== "created" ? "already exists" : pushed ? "was pushed" : "was created";
+  // The options as given (`v1.4.0` stays `v1.4.0`); `--repo` and the token aren't known here.
   const command = [
     "launchset mark",
     `--target ${options.target}`,
-    `--version ${version}`,
+    `--version ${options.version}`,
     ...(options.buildNumber != null ? [`--build-number ${options.buildNumber}`] : []),
   ].join(" ");
   return new LaunchsetError(
     "release-update-failed",
     `${marker} ${where} at ${sha.slice(0, 7)}, but updating the ${tag} ${releaseName} failed: ${message}`,
     {
-      hint: `${hint ? `${hint}\n` : ""}Run \`${command}\` again to finish, with a working token if the token was the problem: the marker stays as it is and only the ${releaseName} is updated.`,
+      hint: `${hint ? `${hint}\n` : ""}Run mark again with the same options to finish (\`${command}\`, plus \`--repo\` if you passed it), with a working token if the token was the problem: the marker stays as it is and only the ${releaseName} is updated.`,
       cause: error,
     },
   );

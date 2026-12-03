@@ -797,7 +797,7 @@ describe("errors and auth", () => {
       "GitLab API GET /projects/acme%2Fsub%2Fapp/merge_requests/1 failed (401): 401 Unauthorized: bad token ***",
     );
     expect(hint).toContain("The token is invalid or expired.");
-    expect(hint).toContain("glab config get token");
+    expect(hint).toContain("LAUNCHSET_TOKEN=$(glab config get token --host gitlab.com)");
     expect(`${message}${hint}`).not.toContain(TOKEN);
   });
 

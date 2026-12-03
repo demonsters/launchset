@@ -236,6 +236,23 @@ describe("failures and re-runs", () => {
     expect(github.release("v1.4.0")?.body).toContain("- `ios`: shipped 2026-11-18");
   });
 
+  it("mark --version without a remote says the marker was created, not pushed", async () => {
+    const project = setupProject();
+    const github = new FakeGitHub(project.remote);
+    project.repo.git("remote", "remove", "origin");
+    github.failNext("POST", "/releases");
+    await expect(
+      mark(await contextFor(project.repo), { target: "ios", version: "v1.4.0" }),
+    ).rejects.toMatchObject({
+      code: "release-update-failed",
+      message: expect.stringMatching(/^launchset\/ios@1\.4\.0 was created at [0-9a-f]{7}, but/),
+      hint: expect.stringContaining(
+        "(`launchset mark --target ios --version v1.4.0`, plus `--repo`",
+      ),
+    });
+    expect(project.repo.git("tag", "--list", "launchset/ios@1.4.0")).toBe("launchset/ios@1.4.0");
+  });
+
   it("a failed marker push leaves no local tag behind, and a re-run works", async () => {
     const project = setupProject();
     releaseCommit(project, "1.5.0", SECTION_150);

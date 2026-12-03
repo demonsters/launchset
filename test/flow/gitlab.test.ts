@@ -6,6 +6,7 @@
 
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { HttpResponse, http } from "msw";
 import { afterEach, describe, expect, it } from "vitest";
 import { check } from "../../src/flow/check.ts";
 import { finalize } from "../../src/flow/finalize.ts";
@@ -24,6 +25,7 @@ import {
   pushEnv,
   runnerCheckout,
   SERVER,
+  server,
   setupGitLabProject,
   WEB,
 } from "./gitlab-helpers.ts";
@@ -489,6 +491,11 @@ describe("mark --version: a manual target shipped by hand", () => {
         source: { kind: "xcconfig", file: "ios/Version.xcconfig" },
         release: "manual",
       },
+      android: {
+        type: "android",
+        source: { kind: "gradle", file: "android/app/build.gradle" },
+        release: "manual",
+      },
     },
   };
   const MARKER = "launchset/ios@1.4.0";
@@ -507,7 +514,7 @@ describe("mark --version: a manual target shipped by hand", () => {
     const env = pushEnv("main", sha, token ? { LAUNCHSET_TOKEN: token } : {});
     const run = async () =>
       mark(await gitlabContext(checkout, env), { target: "ios", version: "1.4.0", buildNumber: 7 });
-    return { p, sha, gitlab, checkout, run };
+    return { p, sha, gitlab, checkout, env, run };
   }
 
   it("pushes nothing when the release can't be read (a 401 before the push)", async () => {
@@ -518,7 +525,9 @@ describe("mark --version: a manual target shipped by hand", () => {
       message: expect.stringMatching(
         /^GitLab API GET \/projects\/acme%2Fapp\/releases\/v1\.4\.0 failed \(401\)/,
       ),
-      hint: expect.stringContaining("glab config get token"),
+      hint: expect.stringContaining(
+        "LAUNCHSET_TOKEN=$(glab config get token --host gitlab.example.com) launchset mark",
+      ),
     });
     expect(p.remoteTags().has(MARKER)).toBe(false);
     expect(checkout.git("tag", "--list", MARKER)).toBe("");
@@ -538,7 +547,7 @@ describe("mark --version: a manual target shipped by hand", () => {
         ),
       ),
       hint: expect.stringContaining(
-        "Run `launchset mark --target ios --version 1.4.0 --build-number 7` again to finish, with a working token",
+        "Run mark again with the same options to finish (`launchset mark --target ios --version 1.4.0 --build-number 7`, plus `--repo` if you passed it), with a working token",
       ),
     });
     expect(p.remoteTags().get(MARKER)).toBe(sha);
@@ -548,6 +557,33 @@ describe("mark --version: a manual target shipped by hand", () => {
     expect(rerun.data.result).toBe("exists");
     expect(rerun.lines[0]).toBe(`${MARKER} already exists at ${sha.slice(0, 7)}`);
     expect(gitlab.release("v1.4.0")?.description).toContain("- `ios`: shipped 2026-11-18, build 7");
+  });
+
+  it("keeps another target's update made while it was pushing (reads the release again)", async () => {
+    const { p, sha, gitlab, run } = await shippedByHand();
+    const android = runnerCheckout(p, sha);
+    const env = pushEnv("main", sha);
+    // Android is marked right after iOS's first read of the release, before iOS pushes.
+    let reads = 0;
+    server.use(
+      http.get("https://gitlab.example.com/api/v4/projects/acme%2Fapp/releases/:tag", async () => {
+        reads += 1;
+        if (reads !== 1) return undefined; // on to the fake GitLab
+        // iOS reads the release as it is now; android updates it before iOS writes.
+        const before = { ...gitlab.release("v1.4.0") };
+        await mark(await gitlabContext(android, env), {
+          target: "android",
+          version: "1.4.0",
+          buildNumber: 9,
+        });
+        return HttpResponse.json(before);
+      }),
+    );
+    const marked = await run();
+    expect(marked.data.result).toBe("created");
+    const body = gitlab.release("v1.4.0")?.description ?? "";
+    expect(body).toContain("- `ios`: shipped 2026-11-18, build 7");
+    expect(body).toContain("- `android`: shipped 2026-11-18, build 9");
   });
 
   it("works with an OAuth token (glab's), sent as Authorization: Bearer", async () => {
