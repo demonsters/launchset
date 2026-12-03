@@ -15,7 +15,7 @@ import {
   parseRepoFromRemote,
   TagExistsError,
 } from "../../src/git/index.ts";
-import { cloneRepo, initRepo, repoWithRemote, sh, tempDir } from "./helpers.ts";
+import { cloneRepo, initRepo, repoWithRemote, setWritable, sh, tempDir } from "./helpers.ts";
 
 describe("refs and history", () => {
   it("reads HEAD, branch, refs and ancestry", async () => {
@@ -433,6 +433,44 @@ describe("tags", () => {
     expect((error as GitError).message).toMatch(/git push --porcelain origin refs\/tags\/v1.0.0/);
     expect((error as GitError).hint).toMatch(/ruleset/);
     expect((error as GitError).reason).toBe("protected");
+  });
+});
+
+// A checkout another user owns (a GitLab runner clones as root, the job's image runs as another
+// user): git can read .git but not write it. Root can write anything.
+describe.skipIf(process.getuid?.() === 0)("tags in a checkout whose .git isn't writable", () => {
+  it("reads the remote's tags and pushes tags without writing .git", async () => {
+    const { repo, remote } = repoWithRemote();
+    const base = repo.head();
+    const other = cloneRepo(remote);
+    const side = other.commit("side");
+    other.git("push", "--quiet", "origin", "HEAD:refs/heads/side");
+    other.git("tag", "v1.0.0", base);
+    other.git("tag", "-a", "-m", "annotated", "v2.0.0", side);
+    other.git("push", "--quiet", "origin", "v1.0.0", "v2.0.0");
+    const next = repo.commit("next");
+    const git = new Git({ cwd: repo.dir });
+    setWritable(join(repo.dir, ".git"), false);
+    try {
+      await git.fetchTags();
+      expect(await git.tags()).toEqual([
+        { name: "v1.0.0", sha: base },
+        { name: "v2.0.0", sha: side },
+      ]);
+      // v2.0.0's commit isn't in the checkout, so HEAD doesn't reach it.
+      expect(await git.tagsMerged("HEAD")).toEqual([{ name: "v1.0.0", sha: base }]);
+      expect(await git.tagSha("v2.0.0")).toBe(side);
+
+      expect(await git.createAndPushTag("launchset/web@1.0.0", base)).toBe("created");
+      expect(await git.tagSha("launchset/web@1.0.0")).toBe(base);
+      expect(sh(remote, "rev-parse", "launchset/web@1.0.0")).toBe(base);
+      expect(await git.pushTag("launchset/web@1.0.0")).toBe("up-to-date");
+      // Another commit's tag on the remote: rejected, as with a local tag.
+      await expect(git.createAndPushTag("v1.0.0", next)).rejects.toBeInstanceOf(TagExistsError);
+    } finally {
+      setWritable(join(repo.dir, ".git"), true);
+    }
+    expect(repo.git("tag", "--list")).toBe("");
   });
 });
 

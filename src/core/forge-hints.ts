@@ -27,6 +27,8 @@ export interface ForgeHints {
   missingObject: string;
   /** git: not run inside a checkout. */
   notARepository: string;
+  /** git: the checkout's `.git` isn't writable for this user (owned by another user). */
+  checkoutNotWritable: string;
   /** release: the release commit can't be found. */
   fullHistoryRetry: string;
   /** release: a tag's commit is unknown. */
@@ -63,6 +65,10 @@ export interface ForgeHints {
   previewAddLabel: string;
 }
 
+/** The start of {@link ForgeHints.checkoutNotWritable}: not the token, the checkout's owner. */
+const CHECKOUT_NOT_WRITABLE =
+  "git can't write to the checkout's .git folder: it belongs to another user than the one launchset runs as. This isn't about the token.";
+
 const GITHUB: ForgeHints = {
   tokenNeeded: "needs a GitHub token and the repository.",
   tokenHint: (hasRepository) =>
@@ -78,6 +84,7 @@ const GITHUB: ForgeHints = {
   missingObject:
     "The commit or ref isn't available locally. In GitHub Actions, check out with `fetch-depth: 0` so the full history and tags are present.",
   notARepository: "Run launchset inside a git checkout (actions/checkout in CI).",
+  checkoutNotWritable: `${CHECKOUT_NOT_WRITABLE} In GitHub Actions this happens when the job runs in a \`container:\` as another user than the one that ran actions/checkout. Run launchset as the checkout's owner, or make the checkout writable for the job's user.`,
   fullHistoryRetry: "Fetch the full history (actions/checkout with fetch-depth: 0) and try again.",
   tagsRetry: "Fetch the tags (actions/checkout with fetch-depth: 0) and try again.",
   planCheckout:
@@ -127,6 +134,7 @@ const GITLAB: ForgeHints = {
     'The commit or ref isn\'t available locally. In GitLab CI, set `GIT_DEPTH: "0"` on the job so the full history and tags are present.',
   notARepository:
     "Run launchset inside a git checkout (in GitLab CI: not with GIT_STRATEGY: none).",
+  checkoutNotWritable: `${CHECKOUT_NOT_WRITABLE} In GitLab CI this happens when the runner cloned as root and the job's image runs as another user (cimg/android runs as circleci). Run the job as root, or make the checkout writable for the job's user, e.g. \`sudo chown -R "$(id -u)" "$CI_PROJECT_DIR"\` in before_script.`,
   fullHistoryRetry: 'Fetch the full history (set GIT_DEPTH: "0" on the job) and try again.',
   tagsRetry: 'Fetch the tags (set GIT_DEPTH: "0" on the job) and try again.',
   planCheckout:

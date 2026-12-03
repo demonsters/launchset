@@ -7,6 +7,7 @@ import { LaunchsetError } from "../../src/core/errors.ts";
 import { GitHubError } from "../../src/forge/github/errors.ts";
 import { GitError } from "../../src/git/index.ts";
 import { VerifyError } from "../../src/verify/types.ts";
+import { cloneRepo, setWritable } from "../git/helpers.ts";
 import { cli, fixtureRepo } from "./helpers.ts";
 
 function report(error: unknown, env: CliIo["env"] = {}): string {
@@ -232,6 +233,65 @@ describe("file system errors in CI", () => {
       expect(r.stderr).toContain("EACCES: permission denied");
       expect(r.stderr).toContain(`hint: The user running launchset can't access ${file}`);
       expect(r.stderr).not.toContain("looks like a bug");
+    },
+  );
+});
+
+describe("a checkout whose .git the job's user can't write", () => {
+  // A GitLab runner clones as root; a build job whose image runs as another user (cimg/android
+  // runs as circleci) can read .git but not write it. Root can write anything, so this needs a
+  // non-root user.
+  it.skipIf(process.getuid?.() === 0)(
+    "stamp, verify and mark still work: tags are read and pushed without writing .git",
+    async () => {
+      const f = fixtureRepo();
+      const sha = f.repo.head();
+      f.repo.git("remote", "set-head", "origin", "main");
+      const plan = (await cli(["plan", "--target", "ios"], { cwd: f.dir })).stdout;
+      // Another run released docker-api meanwhile: a tag the checkout doesn't have yet.
+      const other = cloneRepo(f.remote);
+      other.git("tag", "launchset/docker-api@1.4.0", sha);
+      other.git("push", "--quiet", "origin", "launchset/docker-api@1.4.0");
+      // And this checkout has v1.4.0 only on the remote.
+      f.repo.git("tag", "-d", "v1.4.0");
+
+      const gitDir = join(f.dir, ".git");
+      setWritable(gitDir, false);
+      try {
+        const opts = { cwd: f.dir, env: { NO_COLOR: "1" } };
+        const stamp = await cli(["stamp", "--target", "ios", "--plan", plan], opts);
+        expect(stamp.stderr).not.toContain("error:");
+        expect(stamp.code).toBe(0);
+        const verify = await cli(["verify", "--target", "ios", "--plan", plan], opts);
+        expect(verify.stderr).not.toContain("error:");
+        expect(verify.code).toBe(0);
+
+        const mark = await cli(["mark", "--target", "ios", "--plan", plan], opts);
+        expect(mark.stderr).toBe("");
+        expect(mark.code).toBe(0);
+        expect(mark.stdout).toContain(`launchset/ios@1.4.0 created at ${sha.slice(0, 7)}`);
+        expect(f.repo.git("ls-remote", "--tags", "origin", "launchset/ios@1.4.0")).toBe(
+          `${sha}\trefs/tags/launchset/ios@1.4.0`,
+        );
+        // Idempotent: the marker now exists on the remote.
+        const again = await cli(["mark", "--target", "ios", "--plan", plan], opts);
+        expect(again.code).toBe(0);
+        expect(again.stdout).toContain("launchset/ios@1.4.0 already exists");
+
+        // mark --version finds a release tag that is only on the remote.
+        const byHand = await cli(["mark", "--target", "web", "--version", "1.4.0"], opts);
+        expect(byHand.stderr).toBe("");
+        expect(byHand.code).toBe(0);
+        expect(f.repo.git("ls-remote", "--tags", "origin", "launchset/web@1.4.0")).toContain(sha);
+        // A tag another run pushed is seen too: docker-api's marker already exists.
+        const docker = await cli(["mark", "--target", "docker-api", "--version", "1.4.0"], opts);
+        expect(docker.code).toBe(0);
+        expect(docker.stdout).toContain("launchset/docker-api@1.4.0 already exists");
+      } finally {
+        setWritable(gitDir, true);
+      }
+      // Nothing was written to the checkout's .git.
+      expect(f.repo.git("tag", "--list", "launchset/*")).toBe("");
     },
   );
 });

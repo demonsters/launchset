@@ -7,6 +7,7 @@ import {
   authConfigEnv,
   basicAuthHeader,
   Git,
+  isLocalWriteFailure,
   parseRepoFromRemote,
   remoteAuthScope,
 } from "../../src/git/index.ts";
@@ -120,6 +121,38 @@ describe("push failure hints", () => {
     expect(forbidden.hint).toMatch(/CI_JOB_TOKEN never/);
     const noToken = fail("The requested URL returned error: 403", { token: "" });
     expect(noToken.hint).toMatch(/git used the runner's CI_JOB_TOKEN/);
+  });
+
+  it("a .git the job's user can't write points to the checkout's owner, not the token", () => {
+    // The failed `launchset mark` of a cimg/android job (runs as circleci) in a root checkout.
+    const stderr =
+      "error: cannot lock ref 'refs/remotes/origin/HEAD': Unable to create '/builds/a/b/.git/refs/remotes/origin/HEAD.lock': Permission denied\nerror: cannot lock ref 'refs/remotes/origin/main': Unable to create '/builds/a/b/.git/refs/remotes/origin/main.lock': Permission denied";
+    for (const token of ["glpat-x", ""]) {
+      const error = fail(stderr, { token });
+      expect(error.reason).toBe("local-write");
+      expect(error.hint).toMatch(/can't write to the checkout's \.git folder/);
+      expect(error.hint).toMatch(/cimg\/android runs as circleci/);
+      expect(error.hint).not.toMatch(/LAUNCHSET_TOKEN|CI_JOB_TOKEN/);
+    }
+    for (const local of [
+      "error: insufficient permission for adding an object to repository database .git/objects",
+      "error: cannot open '.git/FETCH_HEAD': Permission denied",
+      "fatal: cannot lock ref 'refs/tags/v1': unable to create directory for .git/refs/tags/v1",
+      "fatal: Unable to create '/r/.git/index.lock': Read-only file system",
+    ]) {
+      expect(isLocalWriteFailure(local)).toBe(true);
+    }
+    expect(fail(stderr, { host: "github" }).hint).toMatch(/container:/);
+    // The server's refusals stay token problems.
+    for (const remote of [
+      "remote: Permission to a/b.git denied to bot.\nfatal: unable to access 'https://github.com/a/b.git/': The requested URL returned error: 403",
+      "git@gitlab.com: Permission denied (publickey).\nfatal: Could not read from remote repository.",
+      "remote: Permission denied: '/x' is not yours",
+      "fatal: cannot lock ref 'refs/tags/v1': reference already exists",
+    ]) {
+      expect(isLocalWriteFailure(remote)).toBe(false);
+    }
+    expect(fail("git@gitlab.com: Permission denied (publickey).").reason).toBe("forbidden");
   });
 
   it("missing history points to GIT_DEPTH", () => {
