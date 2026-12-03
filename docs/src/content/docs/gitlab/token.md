@@ -89,7 +89,7 @@ Create a new token, update the `LAUNCHSET_TOKEN` variable, then revoke the old o
 
 When you run GitLab-facing commands locally (`launchset mark`, `launchset hotfix`), pass the token with `--token`, or set `LAUNCHSET_TOKEN` or `GITLAB_TOKEN`. Pass `--repo group/project` or let launchset read the `origin` remote. A personal access token with the `api` and `write_repository` scopes works too.
 
-If you're logged in with [glab](https://gitlab.com/gitlab-org/cli), its token works as well, also when it is an OAuth token from glab's browser login, so you don't need a token of your own:
+If you're logged in with [glab](https://gitlab.com/gitlab-org/cli), its token works as well, also when it is an OAuth token from glab's web login, so you don't need a token of your own:
 
 ```sh
 LAUNCHSET_TOKEN=$(glab config get token --host gitlab.com) npx launchset mark --target ios --version 1.4.0 --build-number 217175105
@@ -97,8 +97,6 @@ LAUNCHSET_TOKEN=$(glab config get token --host gitlab.com) npx launchset mark --
 
 - `--host` is needed: glab keeps its token per host, and `glab config get token` without it prints nothing. Use your server's host name on a self-managed GitLab.
 - Set `LAUNCHSET_TOKEN` for the command, as above, not `GITLAB_TOKEN`: an exported `LAUNCHSET_TOKEN` (an expired one, say) wins over `GITLAB_TOKEN`.
-- If it still prints nothing, glab may keep the token in your system keyring. Use a personal access token instead.
-- An OAuth token expires two hours after glab got it. If you haven't used glab since, run a glab command that talks to GitLab first, such as `glab auth status`, so glab renews it.
 
 Use glab's token for commands you run by hand, not as `LAUNCHSET_TOKEN` in CI. launchset sends every token except `CI_JOB_TOKEN` as `Authorization: Bearer`, which GitLab accepts for OAuth tokens and access tokens alike. launchset 1.4.0 and older sent them as `PRIVATE-TOKEN`, which GitLab rejects for OAuth tokens with a 401.
 
