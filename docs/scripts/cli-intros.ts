@@ -59,7 +59,7 @@ export const CLI_INTROS: Record<string, string> = {
   mark: "Creates and pushes the marker tag `launchset/<target>@<version>` that records one target shipped. For a manual target you shipped by hand, pass `--version` (and `--build-number`). It needs a token that can push.",
   ship: "Prepares a manual target for a build you make yourself: checks that HEAD is at the release tag of the version, computes a build number and stamps the target's files. After the upload, run `launchset mark`. For a target with the `semver` build-number strategy, `--attempt` sets the attempt part of the number (1 outside CI), so another upload of the same version gets a new one.",
   finalize:
-    "Creates the release tag and the GitHub Release once every auto target has a marker. Also marks superseded releases as partial and opens the changelog backport PR after a maintenance release. It fails and lists the missing targets when the release is incomplete.",
+    "Creates the release tag and the GitHub Release once every auto target has a marker on the release commit. Also marks superseded releases as partial and opens the changelog backport PR after a maintenance release. It fails and lists the missing targets when the release is incomplete.",
   hotfix:
     "Creates the maintenance branch `release/<major>.<minor>.x` at the latest release tag of that line and pushes it. It fails when the branch exists or the line has no release.",
   check:

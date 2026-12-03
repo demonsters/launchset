@@ -1,15 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
   autoTargets,
+  autoTargetsAt,
   hasMarker,
   highestMarkerVersion,
   indexTags,
   isReleased,
   latestRelease,
   latestReleaseInLine,
+  markerAt,
   markersFor,
   markerTag,
-  missingAutoTargets,
   parseTag,
   partialTag,
   releasedVersions,
@@ -152,11 +153,40 @@ describe("indexTags", () => {
     expect(releasesAfter(index, "1.4.1")).toBe(0);
   });
 
-  it("finds unfinished releases and missing auto targets", () => {
+  it("finds unfinished releases and auto targets", () => {
     expect(unfinishedReleases(index)).toEqual(["1.6.0"]);
     expect(autoTargets({ targets: TARGETS })).toEqual(["docker-api", "android"]);
-    expect(missingAutoTargets(index, { targets: TARGETS }, "1.6.0")).toEqual(["android"]);
-    expect(missingAutoTargets(index, { targets: TARGETS }, "1.4.1")).toEqual([]);
+  });
+
+  it("counts only markers on the release commit as shipped (2, 9.3)", () => {
+    const R = "a".repeat(40);
+    const OTHER = "b".repeat(40);
+    const names = ["launchset/docker-api@1.6.0", "launchset/android@1.6.0", "launchset/ios@1.6.0"];
+    const snapshot = {
+      index: indexTags(names, { tags: TAGS, targets: TARGETS }),
+      shas: new Map([
+        ["launchset/docker-api@1.6.0", R],
+        ["launchset/android@1.6.0", OTHER],
+        ["launchset/ios@1.6.0", OTHER],
+      ]),
+    };
+    expect(autoTargetsAt(snapshot, { targets: TARGETS }, "1.6.0", R)).toEqual({
+      shipped: ["docker-api"],
+      missing: [],
+      conflicts: [{ target: "android", tag: "launchset/android@1.6.0", sha: OTHER }],
+    });
+    expect(autoTargetsAt(snapshot, { targets: TARGETS }, "1.7.0", R)).toEqual({
+      shipped: [],
+      missing: ["docker-api", "android"],
+      conflicts: [],
+    });
+    expect(markerAt(snapshot, "ios", "1.6.0", OTHER)).toBe("shipped");
+    expect(markerAt(snapshot, "ios", "1.6.0", R)).toEqual({
+      target: "ios",
+      tag: "launchset/ios@1.6.0",
+      sha: OTHER,
+    });
+    expect(markerAt(snapshot, "ios", "1.7.0", R)).toBe("missing");
   });
 
   it("works with custom templates", () => {

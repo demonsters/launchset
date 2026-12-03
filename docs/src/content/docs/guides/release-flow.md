@@ -96,8 +96,8 @@ A failed job is re-run from the Actions page. The plan output is reused, so the 
 
 `finalize` runs after `build` even when a build failed (`if: always()`, in `publish` and `ship` mode).
 
-- If **every auto target has a marker**: it creates the tag `v<version>` at `release-sha` and a GitHub Release with the changelog section. On the base branch the Release is marked "latest". The Release body ends with a list of manual targets, each shown as "not shipped yet".
-- Otherwise: it fails and lists the missing targets in the job summary.
+- If **every auto target has a marker on `release-sha`**: it creates the tag `v<version>` at `release-sha` and a GitHub Release with the changelog section. On the base branch the Release is marked "latest". The Release body ends with a list of manual targets, each shown as "not shipped yet".
+- Otherwise: it fails and lists the missing targets in the job summary. A marker for this version on another commit doesn't count: `finalize` fails and names it (see [Troubleshooting](/reference/troubleshooting/#a-marker-points-to-another-commit-than-the-release-commit)).
 - It also [supersedes](/guides/partial-releases/) older unfinished versions and, after a hotfix, [opens the changelog backport PR](/guides/hotfixes/).
 
 ## Retrying

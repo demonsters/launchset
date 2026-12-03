@@ -250,7 +250,7 @@ export async function finalize(
   const lines = [
     result.status === "superseded"
       ? `${result.version} was superseded by a newer release: it never gets ${result.tag}`
-      : `${result.tag}: ${result.status}${result.missing.length > 0 ? ` (missing: ${result.missing.join(", ")})` : ""}`,
+      : `${result.tag}: ${result.status}${result.missing.length > 0 ? ` (missing: ${result.missing.join(", ")})` : ""}${result.conflicts.length > 0 ? ` (marker on another commit: ${result.conflicts.map((c) => c.tag).join(", ")})` : ""}`,
     ...executed.map((e) => `  ${describe(e, context.host)}`),
     ...result.failures.map((f) => `error: ${plain(f.split("\n")[0] ?? f)}`),
     ...noteLines(result.warnings, result.notices),

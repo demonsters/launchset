@@ -521,7 +521,7 @@ Variables: LAUNCHSET_VERSION, LAUNCHSET_BUILD_NUMBER, LAUNCHSET_CHANNEL, LAUNCHS
 
 ### launchset finalize
 
-Creates the release tag and the GitHub Release once every auto target has a marker. Also marks superseded releases as partial and opens the changelog backport PR after a maintenance release. It fails and lists the missing targets when the release is incomplete.
+Creates the release tag and the GitHub Release once every auto target has a marker on the release commit. Also marks superseded releases as partial and opens the changelog backport PR after a maintenance release. It fails and lists the missing targets when the release is incomplete.
 
 ```text
 Usage: launchset finalize [options]

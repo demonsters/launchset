@@ -80,6 +80,17 @@ If you got there anyway, the markers exist and the release can't be re-run. Add 
 
 The job only runs in `publish` and `ship` mode, and when the `matrix` isn't `[]`. An empty matrix means every auto target already has a marker for this version. Check the `launchset` job's outputs.
 
+## A marker points to another commit than the release commit
+
+`finalize` fails, or the `launchset` job refuses to publish, with: "`launchset/web@2.0.0` points to `abc1234`, not to the release commit `def5678` of 2.0.0, so `web` didn't ship that commit." `launchset status` shows the same thing under "Unfinished releases".
+
+**Cause.** A marker records that a target shipped a version **from one commit**. This marker was made on another commit: an earlier attempt at the release that was abandoned, or a tag pushed by hand. launchset doesn't count it, because the target never shipped the release commit. It also can't mark the release commit, because launchset never moves tags.
+
+**Fix.** Check what shipped from the commit the marker points to.
+
+- **Nothing shipped from it**: delete the marker on the remote and locally (`git push origin :refs/tags/launchset/web@2.0.0` and `git tag -d launchset/web@2.0.0`). Then start the release workflow (or pipeline) by hand without inputs. It builds the target from the release commit, and `finalize` completes the release.
+- **It did ship** (the store or registry has that version): release a new version instead. A store doesn't take the same version twice.
+
 ## A release is unfinished and a push didn't retry it
 
 By design, pushes after the release commit don't retry. Re-run the failed job, start **Launchset release** by hand without inputs, or release a new version. See [Release flow](/guides/release-flow/#retrying) and [Partial releases](/guides/partial-releases/).

@@ -11,7 +11,7 @@ import { dockerPlan } from "./docker-tags.ts";
 import { LaunchsetError } from "./errors.ts";
 import type { ForgeHost } from "./forge-links.ts";
 import { hostProfile } from "./hosts.ts";
-import { indexTags, markerTag, releasesAfter, type TagIndex } from "./tags.ts";
+import { indexTags, type MarkerConflict, markerTag, releasesAfter, type TagIndex } from "./tags.ts";
 import type { Changeset, Channel, Plan, RunInfo, TargetPlan } from "./types.ts";
 import { highestVersion, isPlainVersion, marketingVersion } from "./versions.ts";
 
@@ -319,6 +319,31 @@ export function describeManualTarget(status: ManualTargetStatus): string {
       ? "up to date"
       : `${plural(status.releasesBehind, "release")} behind`;
   return `${code(status.target)}: ${status.lastShipped} (${behind})`;
+}
+
+/**
+ * Why markers on another commit don't count (spec 2, 9.3): "`launchset/web@1.5.0` points to
+ * `abc1234`, not to the release commit `def5678` of 1.5.0, so `web` didn't ship it."
+ */
+export function describeMarkerConflicts(
+  conflicts: readonly MarkerConflict[],
+  version: string,
+  releaseSha: string,
+): string {
+  const where = conflicts.map(
+    (c) => `${code(c.tag)} points to ${c.sha ? code(c.sha.slice(0, 7)) : "an unknown commit"}`,
+  );
+  const targets = joinWords(conflicts.map((c) => code(c.target)));
+  return `${joinWords(where)}, not to the release commit ${code(releaseSha.slice(0, 7))} of ${version}, so ${targets} didn't ship that commit.`;
+}
+
+/** What to do about markers on another commit (they are never moved). */
+export function markerConflictHint(conflicts: readonly MarkerConflict[], version: string): string {
+  const commands = conflicts.flatMap((c) => [
+    code(`git push origin :refs/tags/${c.tag}`),
+    code(`git tag -d ${c.tag}`),
+  ]);
+  return `launchset never moves tags. If nothing shipped ${version} from ${conflicts.length === 1 ? "that commit" : "those commits"} (an abandoned attempt, or a tag made by hand), delete ${conflicts.length === 1 ? "the marker" : "the markers"} on the remote and locally (${joinWords(commands)}) and retry the release. If it did ship, release a new version instead.`;
 }
 
 // ---------------------------------------------------------------------------

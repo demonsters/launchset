@@ -51,12 +51,14 @@ State lives in git tags, not in a database.
 
 | Tag | Example | Meaning |
 | --- | --- | --- |
-| **Marker tag** | `launchset/android@1.5.0` | The `android` target shipped version 1.5.0. |
+| **Marker tag** | `launchset/android@1.5.0` | The `android` target shipped version 1.5.0, built from the commit the tag points to. |
 | **Release tag** | `v1.5.0` | Every auto target shipped. The version is fully released. |
 | **Partial tag** | `launchset/partial/1.4.0` | Version 1.4.0 was never completed and a newer version replaced it. |
 | **Prerelease tag** | `v1.5.0-alpha.3` | A prerelease build. See [previews](/guides/previews/). |
 
 Because the markers are tags, every step is idempotent. Re-running a failed job or a whole workflow never publishes twice.
+
+A marker counts only on the version's release commit. A marker for the same version on another commit (from an abandoned attempt, or a tag made by hand) doesn't count as shipped. launchset never moves tags, so it stops and names that marker instead of releasing. See [Troubleshooting](/reference/troubleshooting/#a-marker-points-to-another-commit-than-the-release-commit).
 
 ## Channels
 

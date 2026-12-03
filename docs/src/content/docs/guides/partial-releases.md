@@ -3,7 +3,7 @@ title: Partial releases
 description: What happens when a release is only partly shipped and a newer one replaces it.
 ---
 
-A release is **complete** when every `auto` target has a marker tag. Sometimes it isn't: the iOS job failed on a signing problem, and nobody has fixed it yet. That version is **unfinished**.
+A release is **complete** when every `auto` target has a marker tag on the version's release commit. Sometimes it isn't: the iOS job failed on a signing problem, and nobody has fixed it yet. That version is **unfinished**.
 
 ## What launchset does
 

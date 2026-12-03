@@ -110,6 +110,41 @@ describe("stamp, mark and finalize", () => {
     expect(github.releases).toEqual([]);
   });
 
+  it("doesn't count a marker on another commit: no release tag, and a retry builds nothing", async () => {
+    const project = setupProject();
+    const sha = releaseCommit(project, "1.5.0", SECTION_150);
+    const github = new FakeGitHub(project.remote);
+    const plan = await publishPlan(project);
+    await markAll(project, plan, ["docker-api", "android"]);
+    // An earlier, abandoned attempt (or a tag made by hand) marked web on another commit.
+    project.repo.git("tag", "launchset/web@1.5.0", `${sha}^`);
+    project.repo.git("push", "--quiet", "origin", "launchset/web@1.5.0");
+    const other = project.remoteTags().get("launchset/web@1.5.0") ?? "";
+
+    const result = await finalize(await contextFor(project.repo), { plan });
+    expect(result.ok).toBe(false);
+    expect(result.data.result.status).toBe("incomplete");
+    expect(result.data.result.conflicts).toEqual([
+      { target: "web", tag: "launchset/web@1.5.0", sha: other },
+    ]);
+    expect(result.lines[0]).toBe(
+      "v1.5.0: incomplete (marker on another commit: launchset/web@1.5.0)",
+    );
+    expect(result.summary).toContain("not to the release commit");
+    expect(project.remoteTags().has("v1.5.0")).toBe(false);
+    expect(github.releases).toEqual([]);
+
+    // The marker is on an ancestor, so a retry takes its commit for the release commit, where
+    // the other two markers conflict: nothing is built.
+    await expect(
+      release(
+        await contextFor(project.repo, {
+          event: { name: "workflow_dispatch", payload: { inputs: {} } },
+        }),
+      ),
+    ).rejects.toMatchObject({ code: "marker-conflict" });
+  });
+
   it("refuses to mark with a plan that isn't a release plan, and a conflicting marker", async () => {
     const project = setupProject();
     const sha = releaseCommit(project, "1.5.0", SECTION_150);

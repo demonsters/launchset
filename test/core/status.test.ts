@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readChangesetFile } from "../../src/core/plan-common.ts";
 import { computeStatus, renderStatus } from "../../src/core/status.ts";
-import { makeConfig, tags } from "./plan-fixtures.ts";
+import { fakeSha, makeConfig, tags } from "./plan-fixtures.ts";
 
 const config = makeConfig();
 
@@ -34,7 +34,13 @@ describe("status (11)", () => {
     expect(data.invalid[0]?.path).toBe(".launchset/b.md");
     expect(data.lastRelease).toEqual({ version: "1.4.1", tag: "v1.4.1" });
     expect(data.unfinished).toEqual([
-      { version: "1.5.0", shipped: ["web"], missing: ["docker-api", "android"] },
+      {
+        version: "1.5.0",
+        releaseSha: fakeSha("launchset/web@1.5.0"),
+        shipped: ["web"],
+        missing: ["docker-api", "android"],
+        conflicts: [],
+      },
     ]);
     expect(data.manualTargets).toEqual([
       { target: "ios", lastShipped: "1.3.0", releasesBehind: 2 },
@@ -113,6 +119,46 @@ describe("status (11)", () => {
     expect(data.nextVersion).toBe("1.4.2");
     expect(data.commitsWithoutChangeset).toBeNull();
     expect(renderStatus(data)).toContain("#5  Bump x");
+  });
+});
+
+describe("status: markers on another commit (2, 9.3)", () => {
+  const R = "a".repeat(40);
+  const OTHER = "b".repeat(40);
+  const input = (releaseCommit?: string) => ({
+    config,
+    branch: "main",
+    version: "2.0.0",
+    changesets: [],
+    mismatches: [],
+    tags: tags(config, ["v1.4.0", `launchset/web@2.0.0=${OTHER}`, `launchset/android@2.0.0=${R}`]),
+    commitsSinceRelease: [],
+    ...(releaseCommit ? { releaseCommit } : {}),
+  });
+
+  it("shows the current version as seen from its release commit", () => {
+    const data = computeStatus(input(R));
+    expect(data.unfinished).toEqual([
+      {
+        version: "2.0.0",
+        releaseSha: R,
+        shipped: ["android"],
+        missing: ["docker-api"],
+        conflicts: [{ target: "web", tag: "launchset/web@2.0.0", sha: OTHER }],
+      },
+    ]);
+    const text = renderStatus(data);
+    expect(text).toContain("2.0.0: shipped android; missing docker-api");
+    expect(text).toContain(
+      "launchset/web@2.0.0 points to bbbbbbb, not to the release commit aaaaaaa: web didn't ship it",
+    );
+  });
+
+  it("uses the first marker's commit without a release commit, like finalize", () => {
+    // In tag order, web's marker comes first here.
+    const data = computeStatus(input());
+    expect(data.unfinished[0]?.releaseSha).toBe(OTHER);
+    expect(data.unfinished[0]?.conflicts.map((c) => c.target)).toEqual(["android"]);
   });
 });
 

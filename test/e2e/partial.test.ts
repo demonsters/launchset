@@ -36,7 +36,13 @@ describe("superseded partial release", () => {
     }>(["status"]);
     expect(status.lastRelease.version).toBe("1.4.0");
     expect(status.unfinished).toEqual([
-      { version: "1.5.0", shipped: ["docker"], missing: ["android"] },
+      {
+        version: "1.5.0",
+        releaseSha: partial.releaseSha,
+        shipped: ["docker"],
+        missing: ["android"],
+        conflicts: [],
+      },
     ]);
 
     // A push after the release commit doesn't retry the release, and says what is missing.
