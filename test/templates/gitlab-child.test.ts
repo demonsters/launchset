@@ -582,8 +582,14 @@ describe("the checkout line (sh)", () => {
         const r = spawnSync("/bin/sh", ["-ec", shCheckout(a, { ifGit: true })], {
           cwd: dir,
           encoding: "utf8",
-          // git's own switch for a checkout another user owns.
-          env: { PATH: process.env.PATH ?? "", GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" },
+          // git's own switch for a checkout another user owns; no system or global config,
+          // which may trust every folder (`safe.directory=*`, as on CI runners).
+          env: {
+            PATH: process.env.PATH ?? "",
+            GIT_TEST_ASSUME_DIFFERENT_OWNER: "1",
+            GIT_CONFIG_NOSYSTEM: "1",
+            GIT_CONFIG_GLOBAL: "/dev/null",
+          },
         });
         expect(r.stderr).toBe("");
         expect(r.status).toBe(0);
