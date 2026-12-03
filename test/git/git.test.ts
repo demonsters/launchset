@@ -15,7 +15,7 @@ import {
   parseRepoFromRemote,
   TagExistsError,
 } from "../../src/git/index.ts";
-import { cloneRepo, initRepo, repoWithRemote, sh, tempDir } from "./helpers.ts";
+import { cloneRepo, initRepo, repoWithRemote, setWritable, sh, tempDir } from "./helpers.ts";
 
 describe("refs and history", () => {
   it("reads HEAD, branch, refs and ancestry", async () => {
@@ -433,6 +433,155 @@ describe("tags", () => {
     expect((error as GitError).message).toMatch(/git push --porcelain origin refs\/tags\/v1.0.0/);
     expect((error as GitError).hint).toMatch(/ruleset/);
     expect((error as GitError).reason).toBe("protected");
+  });
+});
+
+// A checkout another user owns (a GitLab runner clones as root, the job's image runs as another
+// user): git can read .git but not write it. Root can write anything.
+describe.skipIf(process.getuid?.() === 0)("a checkout whose .git isn't writable", () => {
+  it("fetches, tags and pushes in a scratch git dir, without writing .git", async () => {
+    const { repo, remote } = repoWithRemote();
+    const base = repo.head();
+    const other = cloneRepo(remote);
+    const side = other.commit("side");
+    other.git("push", "--quiet", "origin", "HEAD:refs/heads/side");
+    other.git("tag", "v1.0.0", base);
+    other.git("tag", "-a", "-m", "annotated", "v2.0.0", side);
+    other.git("push", "--quiet", "origin", "v1.0.0", "v2.0.0");
+    const next = repo.commit("next");
+    const gitDir = join(repo.dir, ".git");
+    const before = sh(repo.dir, "for-each-ref");
+    const git = new Git({ cwd: repo.dir });
+    setWritable(gitDir, false);
+    try {
+      await git.fetchTags();
+      expect(git.scratchDir).toBeDefined();
+      expect(await git.tags()).toEqual([
+        { name: "v1.0.0", sha: base },
+        { name: "v2.0.0", sha: side },
+      ]);
+      // The tags are real refs there: ranges and the fetched commits work.
+      expect(await git.tagsMerged("HEAD")).toEqual([{ name: "v1.0.0", sha: base }]);
+      expect((await git.logRange("v1.0.0..HEAD")).map((c) => c.sha)).toEqual([next]);
+      expect(await git.isAncestor("v2.0.0", "HEAD")).toBe(false);
+
+      expect(await git.createAndPushTag("launchset/web@1.0.0", base)).toBe("created");
+      expect(sh(remote, "rev-parse", "launchset/web@1.0.0")).toBe(base);
+      expect(await git.pushTag("launchset/web@1.0.0")).toBe("up-to-date");
+      // An annotated tag the remote already has is up to date, not a conflict.
+      expect(await git.pushTag("v2.0.0")).toBe("up-to-date");
+      await expect(git.createAndPushTag("v1.0.0", next)).rejects.toThrow(/already exists/);
+      expect(await git.isClean()).toBe(true);
+    } finally {
+      setWritable(gitDir, true);
+    }
+    expect(sh(repo.dir, "for-each-ref")).toBe(before);
+  });
+
+  it("doesn't switch once launchset moved the real checkout", async () => {
+    const { repo, remote } = repoWithRemote();
+    const main = repo.head();
+    const git = new Git({ cwd: repo.dir });
+    // refs/remotes can't be written, the rest can (as rebuildBranch would meet it).
+    sh(repo.dir, "fetch", "--quiet", "origin");
+    const remotes = join(repo.dir, ".git", "refs", "remotes");
+    await git.checkoutNewBranch("launchset/release/main", main);
+    // The remote moves on, so the fetch has a ref to write.
+    const other = cloneRepo(remote);
+    other.commit("newer");
+    other.git("push", "--quiet", "origin", "main");
+    setWritable(remotes, false);
+    try {
+      const error = await git
+        .fetchRef("refs/heads/main", "refs/remotes/origin/main", { required: true })
+        .catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(GitError);
+      expect((error as GitError).reason).toBe("local-write");
+      expect(git.scratchDir).toBeUndefined();
+      // Restoring the checkout still happens in the real .git.
+      await git.checkout("main", { force: true });
+    } finally {
+      setWritable(remotes, true);
+    }
+    expect(repo.git("symbolic-ref", "--short", "HEAD")).toBe("main");
+  });
+
+  it("keeps the checkout's settings as git resolves them there (includeIf, config.worktree)", async () => {
+    const { repo, remote } = repoWithRemote();
+    const head = repo.head();
+    // origin fetches from `remote` and pushes to `pushTo`, through an includeIf of the checkout.
+    const pushTo = tempDir("push");
+    sh(pushTo, "init", "--quiet", "--bare", "-b", "main");
+    writeFileSync(join(repo.dir, "push.inc"), `[remote "origin"]\n\tpushurl = ${pushTo}\n`);
+    repo.git("config", `includeIf.gitdir:${join(repo.dir, ".git")}.path`, "../push.inc");
+    // A setting of the worktree scope, with extensions.worktreeConfig spelled `yes`.
+    repo.git("config", "extensions.worktreeConfig", "yes");
+    repo.git("config", "--worktree", "user.name", 'Worktree "Name"');
+    const gitDir = join(repo.dir, ".git");
+    const git = new Git({ cwd: repo.dir });
+    setWritable(gitDir, false);
+    try {
+      await git.fetchTags();
+      expect(git.scratchDir).toBeDefined();
+      expect(await git.createAndPushTag("launchset/web@1.0.0", head)).toBe("created");
+      expect(await git.run(["config", "user.name"])).toBe('Worktree "Name"');
+    } finally {
+      setWritable(gitDir, true);
+    }
+    expect(sh(pushTo, "rev-parse", "launchset/web@1.0.0")).toBe(head);
+    expect(sh(remote, "tag", "--list")).toBe("");
+  });
+
+  it("works in a checkout without commits, and keeps a tag that isn't pushed in .git", async () => {
+    const { remote } = repoWithRemote();
+    sh(remote, "tag", "v1.0.0", "main");
+    const dir = tempDir("unborn");
+    sh(dir, "init", "--quiet", "-b", "main");
+    sh(dir, "remote", "add", "origin", remote);
+    const gitDir = join(dir, ".git");
+    const git = new Git({ cwd: dir });
+    setWritable(gitDir, false);
+    try {
+      await git.fetchTags();
+      expect((await git.tags()).map((t) => t.name)).toEqual(["v1.0.0"]);
+    } finally {
+      setWritable(gitDir, true);
+    }
+
+    // Without a push, a tag only matters in the checkout: no scratch dir for it.
+    const local = initRepo();
+    const sha = local.commit("a");
+    const localGit = new Git({ cwd: local.dir });
+    setWritable(join(local.dir, ".git"), false);
+    try {
+      const error = await localGit.createTag("v1.0.0", sha).catch((e: unknown) => e);
+      expect((error as GitError).reason).toBe("local-write");
+      expect(localGit.scratchDir).toBeUndefined();
+    } finally {
+      setWritable(join(local.dir, ".git"), true);
+    }
+  });
+
+  it("a shallow clone fetches the history a tag needs", async () => {
+    const { repo, remote } = repoWithRemote();
+    const old = repo.head();
+    repo.git("tag", "v1.0.0");
+    repo.commit("a");
+    repo.commit("b");
+    repo.git("push", "--quiet", "origin", "main", "v1.0.0");
+    const dir = tempDir("shallow");
+    sh(dir, "clone", "--quiet", "--depth", "1", "--no-tags", `file://${remote}`, ".");
+    const gitDir = join(dir, ".git");
+    const git = new Git({ cwd: dir });
+    setWritable(gitDir, false);
+    try {
+      await git.fetchTags();
+      expect(await git.tryRevParse("refs/tags/v1.0.0")).toBe(old);
+      expect(await git.createAndPushTag("launchset/web@1.0.0", old)).toBe("created");
+    } finally {
+      setWritable(gitDir, true);
+    }
+    expect(sh(remote, "rev-parse", "launchset/web@1.0.0")).toBe(old);
   });
 });
 

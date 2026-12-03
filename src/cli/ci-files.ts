@@ -4,11 +4,11 @@
  * `ci-output.ts`, which writes them, and by `run.ts`, which tells git they are launchset's own.
  */
 
-import { randomBytes } from "node:crypto";
-import { readFile, rename, rm, writeFile } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { readFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
 import { LaunchsetError } from "../core/errors.ts";
 import { ciFromEnv, ciProfile } from "../core/hosts.ts";
+import { writeOrReplace } from "../core/write-file.ts";
 import { DEFAULT_CHILD_FILE } from "../templates/gitlab-child.ts";
 import type { CliIo } from "./io.ts";
 
@@ -93,17 +93,8 @@ export async function readCiFile(io: CliIo, which: CiFile): Promise<string> {
 export async function writeCiFile(io: CliIo, which: CiFile, content: string): Promise<void> {
   const path = ciFilePath(io, which);
   try {
-    await writeFile(path, content, "utf8");
-    return;
+    await writeOrReplace(path, content);
   } catch (error) {
-    if (!NOT_WRITABLE.has(errorCode(error) ?? "")) throw cantWrite(which, path, error);
-  }
-  const temp = join(dirname(path), `.${basename(path)}.${randomBytes(4).toString("hex")}.tmp`);
-  try {
-    await writeFile(temp, content, "utf8");
-    await rename(temp, path);
-  } catch (error) {
-    await rm(temp, { force: true }).catch(() => undefined);
     throw cantWrite(which, path, error);
   }
 }

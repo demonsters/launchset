@@ -1,4 +1,13 @@
-import { chmodSync, realpathSync } from "node:fs";
+import {
+  chmodSync,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { exitCodeFor, reportError, UsageError } from "../../src/cli/errors.ts";
@@ -7,7 +16,8 @@ import { LaunchsetError } from "../../src/core/errors.ts";
 import { GitHubError } from "../../src/forge/github/errors.ts";
 import { GitError } from "../../src/git/index.ts";
 import { VerifyError } from "../../src/verify/types.ts";
-import { cli, fixtureRepo } from "./helpers.ts";
+import { cloneRepo, setWritable } from "../git/helpers.ts";
+import { cli, fixtureRepo, xcconfig } from "./helpers.ts";
 
 function report(error: unknown, env: CliIo["env"] = {}): string {
   let stderr = "";
@@ -218,20 +228,143 @@ describe("file system errors in CI", () => {
   // Root can write anything: this needs a non-root user (a CI job whose image runs as another
   // user than the one that owns the checkout).
   it.skipIf(process.getuid?.() === 0)(
-    "stamp names a build file it can't write and says why",
+    "stamp replaces a build file it can't write in place, and names one it can't replace",
     async () => {
       const f = fixtureRepo();
       const plan = (await cli(["plan", "--target", "ios"], { cwd: f.dir })).stdout;
       const file = join(f.dir, "ios/Version.xcconfig");
+      // A file another user owns (here: read-only) in a folder the job can write.
       chmodSync(file, 0o444);
-      const r = await cli(["stamp", "--target", "ios", "--plan", plan], {
+      const ok = await cli(["stamp", "--target", "ios", "--plan", plan], {
         cwd: f.dir,
         env: { NO_COLOR: "1" },
       });
-      expect(r.code).toBe(1);
-      expect(r.stderr).toContain("EACCES: permission denied");
-      expect(r.stderr).toContain(`hint: The user running launchset can't access ${file}`);
-      expect(r.stderr).not.toContain("looks like a bug");
+      expect(ok.stderr).toBe("");
+      expect(ok.code).toBe(0);
+      expect(readFileSync(file, "utf8")).toMatch(/CURRENT_PROJECT_VERSION = \d+/);
+      expect(readFileSync(file, "utf8")).not.toBe(xcconfig("1.4.0"));
+      expect(readdirSync(join(f.dir, "ios"))).toEqual(["Version.xcconfig"]);
+
+      // A symlinked build file: its target is replaced, the link stays a link.
+      f.repo.git("checkout", "--", "ios/Version.xcconfig");
+      renameSync(file, join(f.dir, "ios/Real.xcconfig"));
+      symlinkSync("Real.xcconfig", file);
+      chmodSync(join(f.dir, "ios/Real.xcconfig"), 0o444);
+      const linked = await cli(["stamp", "--target", "ios", "--plan", plan], {
+        cwd: f.dir,
+        env: { NO_COLOR: "1" },
+      });
+      expect(linked.code).toBe(0);
+      expect(lstatSync(file).isSymbolicLink()).toBe(true);
+      expect(readFileSync(join(f.dir, "ios/Real.xcconfig"), "utf8")).not.toBe(xcconfig("1.4.0"));
+      rmSync(file);
+      renameSync(join(f.dir, "ios/Real.xcconfig"), file);
+
+      // Neither the file nor its folder is writable: the error names the file.
+      f.repo.git("checkout", "--", "ios/Version.xcconfig");
+      chmodSync(file, 0o444);
+      chmodSync(join(f.dir, "ios"), 0o555);
+      try {
+        const r = await cli(["stamp", "--target", "ios", "--plan", plan], {
+          cwd: f.dir,
+          env: { NO_COLOR: "1" },
+        });
+        expect(r.code).toBe(1);
+        expect(r.stderr).toContain("EACCES: permission denied");
+        expect(r.stderr).toContain(`hint: The user running launchset can't access ${file}`);
+        expect(r.stderr).not.toContain("looks like a bug");
+      } finally {
+        chmodSync(join(f.dir, "ios"), 0o755);
+      }
+    },
+  );
+});
+
+describe("a checkout whose .git the job's user can't write", () => {
+  // A GitLab runner clones as root; a build job whose image runs as another user (cimg/android
+  // runs as circleci) can read .git but not write it. Root can write anything, so this needs a
+  // non-root user.
+  it.skipIf(process.getuid?.() === 0)(
+    "stamp, verify and mark still work: tags are read and pushed without writing .git",
+    async () => {
+      const f = fixtureRepo();
+      const sha = f.repo.head();
+      f.repo.git("remote", "set-head", "origin", "main");
+      const plan = (await cli(["plan", "--target", "ios"], { cwd: f.dir })).stdout;
+      // Another run released docker-api meanwhile: a tag the checkout doesn't have yet.
+      const other = cloneRepo(f.remote);
+      other.git("tag", "launchset/docker-api@1.4.0", sha);
+      other.git("push", "--quiet", "origin", "launchset/docker-api@1.4.0");
+      // And this checkout has v1.4.0 only on the remote.
+      f.repo.git("tag", "-d", "v1.4.0");
+
+      const gitDir = join(f.dir, ".git");
+      setWritable(gitDir, false);
+      try {
+        const opts = { cwd: f.dir, env: { NO_COLOR: "1" } };
+        const stamp = await cli(["stamp", "--target", "ios", "--plan", plan], opts);
+        expect(stamp.stderr).not.toContain("error:");
+        expect(stamp.code).toBe(0);
+        const verify = await cli(["verify", "--target", "ios", "--plan", plan], opts);
+        expect(verify.stderr).not.toContain("error:");
+        expect(verify.code).toBe(0);
+
+        const mark = await cli(["mark", "--target", "ios", "--plan", plan], opts);
+        expect(mark.stderr).toBe("");
+        expect(mark.code).toBe(0);
+        expect(mark.stdout).toContain(`launchset/ios@1.4.0 created at ${sha.slice(0, 7)}`);
+        expect(f.repo.git("ls-remote", "--tags", "origin", "launchset/ios@1.4.0")).toBe(
+          `${sha}\trefs/tags/launchset/ios@1.4.0`,
+        );
+        // Idempotent: the marker now exists on the remote.
+        const again = await cli(["mark", "--target", "ios", "--plan", plan], opts);
+        expect(again.code).toBe(0);
+        expect(again.stdout).toContain("launchset/ios@1.4.0 already exists");
+
+        // mark --version finds a release tag that is only on the remote.
+        const byHand = await cli(["mark", "--target", "web", "--version", "1.4.0"], opts);
+        expect(byHand.stderr).toBe("");
+        expect(byHand.code).toBe(0);
+        expect(f.repo.git("ls-remote", "--tags", "origin", "launchset/web@1.4.0")).toContain(sha);
+        // A tag another run pushed is seen too: docker-api's marker already exists.
+        const docker = await cli(["mark", "--target", "docker-api", "--version", "1.4.0"], opts);
+        expect(docker.code).toBe(0);
+        expect(docker.stdout).toContain("launchset/docker-api@1.4.0 already exists");
+
+        // Commands that use a tag in a git range: v1.4.0 is only on the remote.
+        const status = await cli(["status"], opts);
+        expect(status.stderr).not.toContain("error:");
+        expect(status.code).toBe(0);
+        expect(status.stdout).toContain("Last release:  v1.4.0");
+      } finally {
+        setWritable(gitDir, true);
+      }
+      // Nothing was written to the checkout's .git.
+      expect(f.repo.git("tag", "--list", "launchset/*")).toBe("");
+    },
+  );
+
+  it.skipIf(process.getuid?.() === 0)(
+    "a tag that points to a blob is no release, as with a writable .git",
+    async () => {
+      const f = fixtureRepo();
+      const other = cloneRepo(f.remote);
+      const blob = other.git("hash-object", "-w", "README.md");
+      other.git("tag", "v9.0.0", blob);
+      other.git("push", "--quiet", "origin", "v9.0.0");
+      const gitDir = join(f.dir, ".git");
+      setWritable(gitDir, false);
+      try {
+        const r = await cli(["mark", "--target", "web", "--version", "9.0.0"], {
+          cwd: f.dir,
+          env: { NO_COLOR: "1" },
+        });
+        expect(r.code).toBe(1);
+        expect(r.stderr).toContain("9.0.0 isn't released");
+      } finally {
+        setWritable(gitDir, true);
+      }
+      expect(f.repo.git("ls-remote", "--tags", "origin", "launchset/web@9.0.0")).toBe("");
     },
   );
 });

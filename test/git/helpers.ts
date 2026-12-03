@@ -1,7 +1,15 @@
 /** Temp git repos for tests. Never touches the real repo or the user's git config. */
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll } from "vitest";
@@ -118,4 +126,14 @@ export function cloneRepo(remote: string): TestRepo {
   const dir = tempDir("clone");
   sh(dir, "clone", "--quiet", remote, ".");
   return new TestRepo(dir);
+}
+
+/** `chmod -R a-w` / `u+w` on a folder: what a job sees of a checkout another user owns. */
+export function setWritable(dir: string, writable: boolean): void {
+  for (const name of readdirSync(dir)) {
+    const path = join(dir, name);
+    if (statSync(path).isDirectory()) setWritable(path, writable);
+    else chmodSync(path, writable ? 0o644 : 0o444);
+  }
+  chmodSync(dir, writable ? 0o755 : 0o555);
 }
