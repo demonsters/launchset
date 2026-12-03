@@ -1,4 +1,13 @@
-import { chmodSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import {
+  chmodSync,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { exitCodeFor, reportError, UsageError } from "../../src/cli/errors.ts";
@@ -235,6 +244,21 @@ describe("file system errors in CI", () => {
       expect(readFileSync(file, "utf8")).toMatch(/CURRENT_PROJECT_VERSION = \d+/);
       expect(readFileSync(file, "utf8")).not.toBe(xcconfig("1.4.0"));
       expect(readdirSync(join(f.dir, "ios"))).toEqual(["Version.xcconfig"]);
+
+      // A symlinked build file: its target is replaced, the link stays a link.
+      f.repo.git("checkout", "--", "ios/Version.xcconfig");
+      renameSync(file, join(f.dir, "ios/Real.xcconfig"));
+      symlinkSync("Real.xcconfig", file);
+      chmodSync(join(f.dir, "ios/Real.xcconfig"), 0o444);
+      const linked = await cli(["stamp", "--target", "ios", "--plan", plan], {
+        cwd: f.dir,
+        env: { NO_COLOR: "1" },
+      });
+      expect(linked.code).toBe(0);
+      expect(lstatSync(file).isSymbolicLink()).toBe(true);
+      expect(readFileSync(join(f.dir, "ios/Real.xcconfig"), "utf8")).not.toBe(xcconfig("1.4.0"));
+      rmSync(file);
+      renameSync(join(f.dir, "ios/Real.xcconfig"), file);
 
       // Neither the file nor its folder is writable: the error names the file.
       f.repo.git("checkout", "--", "ios/Version.xcconfig");

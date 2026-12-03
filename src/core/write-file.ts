@@ -5,7 +5,7 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { chmod, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
 /** Errors of a file the user can't write in place: owned by another user, or read-only. */
@@ -26,13 +26,17 @@ export async function writeOrReplace(path: string, content: string | Uint8Array)
     return;
   } catch (error) {
     if (!NOT_WRITABLE.has(errorCode(error) ?? "")) throw error;
-    const temp = join(dirname(path), `.${basename(path)}.${randomBytes(4).toString("hex")}.tmp`);
+    const target = await realpath(path).catch(() => path);
+    const temp = join(
+      dirname(target),
+      `.${basename(target)}.${randomBytes(4).toString("hex")}.tmp`,
+    );
     try {
-      const mode = (await stat(path)).mode & 0o777;
+      const mode = (await stat(target)).mode & 0o777;
       await writeFile(temp, content);
       // Read-only stays read-only for others, but the new owner can write it again.
       await chmod(temp, mode | 0o200);
-      await rename(temp, path);
+      await rename(temp, target);
     } catch {
       await rm(temp, { force: true }).catch(() => undefined);
       throw error;

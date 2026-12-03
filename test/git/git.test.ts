@@ -478,6 +478,34 @@ describe.skipIf(process.getuid?.() === 0)("a checkout whose .git isn't writable"
     expect(sh(repo.dir, "for-each-ref")).toBe(before);
   });
 
+  it("doesn't switch once launchset moved the real checkout", async () => {
+    const { repo, remote } = repoWithRemote();
+    const main = repo.head();
+    const git = new Git({ cwd: repo.dir });
+    // refs/remotes can't be written, the rest can (as rebuildBranch would meet it).
+    sh(repo.dir, "fetch", "--quiet", "origin");
+    const remotes = join(repo.dir, ".git", "refs", "remotes");
+    await git.checkoutNewBranch("launchset/release/main", main);
+    // The remote moves on, so the fetch has a ref to write.
+    const other = cloneRepo(remote);
+    other.commit("newer");
+    other.git("push", "--quiet", "origin", "main");
+    setWritable(remotes, false);
+    try {
+      const error = await git
+        .fetchRef("refs/heads/main", "refs/remotes/origin/main", { required: true })
+        .catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(GitError);
+      expect((error as GitError).reason).toBe("local-write");
+      expect(git.scratchDir).toBeUndefined();
+      // Restoring the checkout still happens in the real .git.
+      await git.checkout("main", { force: true });
+    } finally {
+      setWritable(remotes, true);
+    }
+    expect(repo.git("symbolic-ref", "--short", "HEAD")).toBe("main");
+  });
+
   it("a shallow clone fetches the history a tag needs", async () => {
     const { repo, remote } = repoWithRemote();
     const old = repo.head();

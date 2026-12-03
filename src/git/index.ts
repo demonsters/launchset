@@ -19,7 +19,7 @@
  * works with a GitLab access token).
  *
  * A checkout whose `.git` launchset's user can't write (a GitLab runner clones as root, and the
- * job's image may run as another user, such as cimg/android's circleci): the first command that
+ * job's image may run as another user, such as cimg/android's circleci): a fetch or a tag that
  * fails to write it switches to a scratch copy ({@link Git.scratch}) and runs again there.
  */
 
@@ -34,7 +34,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { EXPECTED_ERROR } from "../core/errors.ts";
 import { forgeHints, GITLAB_JOB_TOKEN_PUSH, gitPushHints } from "../core/forge-hints.ts";
 import { DEFAULT_SERVER_URLS, type ForgeHost } from "../core/forge-links.ts";
@@ -86,6 +86,12 @@ export interface RunOptions {
   raw?: boolean;
   /** Text written to git's stdin. */
   input?: string;
+  /**
+   * When the command fails because it can't write `.git`, switch to the scratch git dir and run
+   * it again ({@link Git.scratch}). Only for commands that touch refs and objects alone (fetch,
+   * tag), never the work tree or the index.
+   */
+  scratch?: boolean;
 }
 
 export interface RunResult {
@@ -496,15 +502,42 @@ const GIT_FAILURES: Readonly<Record<ForgeHost, GitFailureWords>> = {
  */
 export function isLocalWriteFailure(stderr: string): boolean {
   return stderr.split("\n").some((raw) => {
-    const line = raw.trim().toLowerCase();
+    const line = raw.trim().toLowerCase().replaceAll("\\", "/");
     if (line.startsWith("remote:") || line.includes("://")) return false;
+    // A work tree file it can't replace (`unable to unlink old 'app.lock'`) isn't `.git`.
+    if (line.includes("unable to unlink")) return false;
     if (line.includes("insufficient permission for adding an object")) return true;
+    // A reftable repository reports a refs folder it can't write as an I/O error.
+    if (line.startsWith("reftable:") && /i\/o error|permission denied/.test(line)) return true;
     const denied =
       /permission denied|read-only file system|operation not permitted|unable to create directory for/.test(
         line,
       );
-    return denied && /(^|[\s'/])\.git\/|\.lock'|\.lock\b/.test(line);
+    return denied && /(^|[\s'/])\.git\/|\.lock'|\.lock\b|fetch_head|\/refs\//.test(line);
   });
+}
+
+/** git subcommands that change HEAD, the index or the work tree. */
+const MOVES_CHECKOUT = new Set([
+  "checkout",
+  "switch",
+  "restore",
+  "reset",
+  "add",
+  "rm",
+  "mv",
+  "commit",
+  "merge",
+]);
+
+/** The subcommand of a git argument list (after `-c key=value` options). */
+function subcommand(args: readonly string[]): string | undefined {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? "";
+    if (arg === "-c" || arg === "-C") i++;
+    else if (!arg.startsWith("-")) return arg;
+  }
+  return undefined;
 }
 
 /** The reason and a hint for common git failures in CI. */
@@ -578,6 +611,11 @@ export class Git {
   #scratchDir: string | undefined;
   /** The checkout's top level, for `GIT_WORK_TREE` in the scratch git dir. */
   #scratchWorkTree: string | undefined;
+  /**
+   * launchset changed the checkout's HEAD, index or work tree (checkout, add, commit) in the
+   * real `.git`: switching to the scratch git dir now would leave the checkout on that state.
+   */
+  #movedCheckout = false;
 
   constructor(options: GitOptions) {
     this.cwd = options.cwd;
@@ -624,9 +662,16 @@ export class Git {
   async exec(args: string[], options: RunOptions = {}): Promise<RunResult> {
     const scope = options.auth && this.#token ? await this.#authScope() : undefined;
     const usedScratch = this.#scratchDir !== undefined;
+    if (!usedScratch && MOVES_CHECKOUT.has(subcommand(args) ?? "")) this.#movedCheckout = true;
     let result = await this.#spawn(args, options, scope);
-    if (result.code !== 0 && !usedScratch && isLocalWriteFailure(result.stderr)) {
-      if ((await this.scratch()) !== undefined) result = await this.#spawn(args, options, scope);
+    if (
+      result.code !== 0 &&
+      options.scratch &&
+      !usedScratch &&
+      isLocalWriteFailure(result.stderr) &&
+      (await this.scratch()) !== undefined
+    ) {
+      result = await this.#spawn(args, options, scope);
     }
     return { ...result, stdout: result.stdout.toString("utf8") };
   }
@@ -642,9 +687,11 @@ export class Git {
    * and excludes. Every later command runs there (`GIT_DIR`, `GIT_WORK_TREE`), so fetching,
    * tagging and checking out work as usual and nothing is written to the checkout's `.git`.
    * Tags and branches made there reach the remote only by push, which is all launchset needs.
-   * Removed when the process exits. Undefined when it can't be made (the caller's error stands).
+   * Removed when the process exits. Undefined when it can't be made (the caller's error stands),
+   * or when launchset already moved the real checkout (it would stay where it was moved to).
    */
   scratch(): Promise<string | undefined> {
+    if (this.#movedCheckout && this.#scratch === undefined) return Promise.resolve(undefined);
     this.#scratch ??= this.#makeScratch().then(
       (dir) => {
         this.#scratchDir = dir;
@@ -665,11 +712,18 @@ export class Git {
     const gitDir = absolute(await read(["rev-parse", "--git-dir"]));
     const commonDir = absolute(await read(["rev-parse", "--git-common-dir"]));
     const workTree = await read(["rev-parse", "--show-toplevel"]);
-    const head = await read(["rev-parse", "--verify", "HEAD"]);
     const branch = (await this.#spawn(["symbolic-ref", "--quiet", "HEAD"], {})).stdout
       .toString("utf8")
       .trim();
-    const refs = await read(["for-each-ref", "--format=%(objectname) %(refname)"]);
+    const head = branch.startsWith("refs/") ? "" : await read(["rev-parse", "--verify", "HEAD"]);
+    const refs = await read(["for-each-ref", "--format=%(objectname) %(refname) %(symref)"]);
+    const setting = async (key: string) =>
+      (await this.#spawn(["config", "--file", join(commonDir, "config"), "--get", key], {})).stdout
+        .toString("utf8")
+        .trim();
+    const formatVersion = (await setting("core.repositoryformatversion")) || "0";
+    const objectFormat = await setting("extensions.objectformat");
+    const worktreeConfig = (await setting("extensions.worktreeconfig")) === "true";
 
     const dir = mkdtempSync(join(tmpdir(), "launchset-git-"));
     process.once("exit", () => rmSync(dir, { recursive: true, force: true }));
@@ -682,26 +736,52 @@ export class Git {
     const copy = (from: string, to: string) => {
       if (existsSync(from)) writeFileSync(join(dir, to), readFileSync(from));
     };
-    copy(join(commonDir, "config"), "config");
     copy(join(gitDir, "index"), "index");
     copy(join(commonDir, "shallow"), "shallow");
     if (gitDir !== commonDir) copy(join(gitDir, "shallow"), "shallow");
     copy(join(commonDir, "info", "exclude"), join("info", "exclude"));
+    copy(join(gitDir, "info", "sparse-checkout"), join("info", "sparse-checkout"));
     // A split index keeps its base in sharedindex.<sha> next to it.
     for (const name of readdirSync(gitDir)) {
       if (name.startsWith("sharedindex.")) copy(join(gitDir, name), name);
     }
     writeFileSync(join(dir, "HEAD"), branch.startsWith("refs/") ? `ref: ${branch}\n` : `${head}\n`);
-    // No `sorted` trait: git sorts the list itself.
-    const packed = refs.split("\n").filter((line) => / refs\//.test(line));
-    writeFileSync(join(dir, "packed-refs"), `${packed.join("\n")}\n`);
-    // The copy keeps its refs in files, whatever the checkout used, and has no work tree of
-    // its own (GIT_WORK_TREE names the checkout).
-    const config = ["config", "--file", join(dir, "config")];
-    for (const key of ["core.worktree", "extensions.refStorage", "extensions.worktreeConfig"]) {
-      await this.#spawn([...config, "--unset-all", key], {});
+    // Symbolic refs (refs/remotes/origin/HEAD) as loose files; the rest packed, unsorted (git
+    // sorts the list itself).
+    const packed: string[] = [];
+    for (const line of refs.split("\n")) {
+      const [sha = "", name = "", target = ""] = line.split(" ");
+      if (!name.startsWith("refs/")) continue;
+      if (target.startsWith("refs/")) {
+        mkdirSync(dirname(join(dir, name)), { recursive: true });
+        writeFileSync(join(dir, name), `ref: ${target}\n`);
+      } else {
+        packed.push(`${sha} ${name}`);
+      }
     }
-    await read([...config, "core.bare", "false"]);
+    writeFileSync(join(dir, "packed-refs"), `${packed.join("\n")}\n`);
+    // The checkout's own config, included (so its relative includes resolve as before), under
+    // the copy's repository format: its refs in files, and no work tree of its own
+    // (GIT_WORK_TREE names the checkout).
+    const includes = [join(commonDir, "config")];
+    if (worktreeConfig && existsSync(join(gitDir, "config.worktree"))) {
+      includes.push(join(gitDir, "config.worktree"));
+    }
+    const quote = (path: string) => `"${path.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
+    writeFileSync(
+      join(dir, "config"),
+      [
+        "[core]",
+        `\trepositoryformatversion = ${objectFormat ? "1" : formatVersion === "1" ? "1" : "0"}`,
+        "\tbare = false",
+        ...(objectFormat ? ["[extensions]", `\tobjectFormat = ${objectFormat}`] : []),
+        "[include]",
+        ...includes.map((path) => `\tpath = ${quote(path)}`),
+        "[core]",
+        "\tbare = false",
+        "",
+      ].join("\n"),
+    );
     this.#scratchWorkTree = workTree;
     return dir;
   }
@@ -1114,7 +1194,10 @@ export class Git {
 
   /** Fetch every tag from the remote, replacing local tags that differ. */
   async fetchTags(): Promise<void> {
-    await this.run(["fetch", "--tags", "--force", "--quiet", this.remote], { auth: true });
+    await this.run(["fetch", "--tags", "--force", "--quiet", this.remote], {
+      auth: true,
+      scratch: true,
+    });
   }
 
   /**
@@ -1129,7 +1212,7 @@ export class Git {
     assertRefName("ref", source);
     assertRefName("ref", tracking);
     const args = ["fetch", "--quiet", "--no-tags", this.remote, `+${source}:${tracking}`];
-    const result = await this.exec(args, { auth: true });
+    const result = await this.exec(args, { auth: true, scratch: true });
     if (result.code === 0) return true;
     if (options.required) throw this.error(args, result);
     return false;
@@ -1138,7 +1221,7 @@ export class Git {
   /** Create a lightweight local tag. */
   async createTag(name: string, sha: string): Promise<void> {
     assertRefName("tag", name);
-    await this.run(["tag", name, sha]);
+    await this.run(["tag", name, sha], { scratch: true });
   }
 
   async deleteLocalTag(name: string): Promise<void> {
