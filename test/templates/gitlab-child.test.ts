@@ -1,6 +1,14 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: the tests compare shell ${VAR:-} expansions
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -546,6 +554,46 @@ describe("the checkout line (sh)", () => {
     }
   });
 
+  it.skipIf(process.platform === "win32")(
+    "stops at any other failed checkout with its message, such as a post-checkout hook",
+    () => {
+      const { root, dir, a } = clone();
+      try {
+        writeFileSync(
+          join(dir, ".git", "hooks", "post-checkout"),
+          "#!/bin/sh\necho hook failed >&2\nexit 17\n",
+        );
+        chmodSync(join(dir, ".git", "hooks", "post-checkout"), 0o755);
+        const r = run(dir, shCheckout(a));
+        expect(r.status).not.toBe(0);
+        expect(r.stderr).toContain("hook failed");
+        expect(r.stdout).not.toContain("can't write .git");
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "before_script's line waits while git doesn't trust the checkout yet (safe.directory)",
+    () => {
+      const { root, dir, a, b } = clone();
+      try {
+        const r = spawnSync("/bin/sh", ["-ec", shCheckout(a, { ifGit: true })], {
+          cwd: dir,
+          encoding: "utf8",
+          // git's own switch for a checkout another user owns.
+          env: { PATH: process.env.PATH ?? "", GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" },
+        });
+        expect(r.stderr).toBe("");
+        expect(r.status).toBe(0);
+        expect(git(dir, "rev-parse", "HEAD")).toBe(b);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   it.skipIf(process.platform === "win32")("before_script's line skips an image without git", () => {
     const { root, dir, a, b } = clone();
     try {
@@ -849,6 +897,16 @@ describe("inspectTargetJobs", () => {
       ),
     ).toEqual({ kind: "job" });
     expect(sources(".launchset-web:\n  script: [b]\n")).toEqual({ kind: "none" });
+    // The same job in two files: GitLab merges their keys.
+    expect(
+      sources(".launchset-web:\n  script: [b]\n", ".launchset-web:\n  before_script: [npm ci]\n"),
+    ).toEqual({ kind: "job" });
+    // A YAML merge key.
+    expect(
+      sources(
+        ".base: &base\n  before_script: [npm ci]\n.launchset-web:\n  <<: *base\n  script: [b]\n",
+      ),
+    ).toEqual({ kind: "job" });
     expect(
       sources(
         ".launchset-web:\n  script: [b]\n",

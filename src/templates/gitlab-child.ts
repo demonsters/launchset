@@ -179,8 +179,19 @@ interface ShellLines {
 }
 
 /** What the checkout lines print when they keep HEAD and the index in a folder of their own. */
-const OWN_GIT_DIR_NOTE =
-  "launchset: this job's user can't write .git (the runner cloned it as another user), so HEAD and the index of this checkout are in GIT_DIR";
+const ownGitDirNote = (dir: string) =>
+  `launchset: this job's user can't write .git (the runner cloned it as another user), so HEAD and the index of this checkout are in GIT_DIR=${dir}. For a step that runs git in another repository (a git dependency, fastlane match), unset GIT_DIR and GIT_WORK_TREE in that step.`;
+
+/**
+ * What a failed `git checkout` says when it can't write `.git` (the fallback's case). Any other
+ * failure (a local change it would overwrite, a missing commit, a post-checkout hook) stops
+ * the job with checkout's own message.
+ */
+const NOT_WRITABLE_WORDS = [
+  "Permission denied",
+  "Read-only file system",
+  "Operation not permitted",
+];
 
 /**
  * sh: check out `sha` unless HEAD is there. A runner may clone as root while the image runs as
@@ -205,12 +216,17 @@ export function shCheckout(sha: string, options: { ifGit?: boolean } = {}): stri
     `git read-tree -m -u HEAD ${sha}`,
     `git rev-parse --verify '${sha}^{commit}' > "$GIT_DIR/HEAD.new"`,
     'mv "$GIT_DIR/HEAD.new" "$GIT_DIR/HEAD"',
-    `echo "${OWN_GIT_DIR_NOTE} ($GIT_DIR)"`,
+    `echo "${ownGitDirNote("$GIT_DIR")}"`,
   ].join(" && ");
-  const hasGit = options.ifGit ? "command -v git >/dev/null 2>&1 && " : "";
+  // In before_script, only once git works here: the image may get git, or trust the checkout
+  // (`safe.directory`), from the user's before_script; script checks out again then.
+  const hasGit = options.ifGit
+    ? "command -v git >/dev/null 2>&1 && git rev-parse --git-dir >/dev/null 2>&1 && "
+    : "";
+  const notWritable = NOT_WRITABLE_WORDS.map((w) => `*"${w}"*`).join("|");
   // `|| exit`: set -e doesn't stop at a failure inside an && list, so the group would fail
   // quietly and the job would go on at the pipeline's commit.
-  return `if ${hasGit}[ "$(git rev-parse HEAD)" != ${sha} ]; then git checkout --quiet --detach ${sha} 2>/dev/null || { ${fallback}; } || exit $?; fi`;
+  return `if ${hasGit}[ "$(git rev-parse HEAD)" != ${sha} ]; then if ! launchset_out="$(git checkout --quiet --detach ${sha} 2>&1)"; then case "$launchset_out" in ${notWritable}) { ${fallback}; } || exit $? ;; *) printf '%s\\n' "$launchset_out" >&2; exit 1 ;; esac; fi; fi`;
 }
 
 /**
@@ -236,10 +252,14 @@ export function psCheckout(sha: string, options: { ifGit?: boolean } = {}): stri
     `$launchsetHead = "$(git rev-parse --verify '${sha}^{commit}')"`,
     PS_CHECK,
     `[IO.File]::WriteAllText(${file("HEAD")}, "$launchsetHead\`n")`,
-    `Write-Output "${OWN_GIT_DIR_NOTE} ($launchsetGit)"`,
+    `Write-Output "${ownGitDirNote("$launchsetGit")}"`,
   ].join("; ");
-  const hasGit = options.ifGit ? "(Get-Command git -ErrorAction SilentlyContinue) -and " : "";
-  return `if (${hasGit}"$(git rev-parse HEAD)" -ne '${sha}') { $launchsetMoved = $false; try { git checkout --quiet --detach ${sha} 2>$null; $launchsetMoved = $LASTEXITCODE -eq 0 } catch { }; if (-not $launchsetMoved) { ${fallback} } }`;
+  // `try`: Windows PowerShell turns a native command's stderr into a terminating error.
+  const hasGit = options.ifGit
+    ? "(Get-Command git -ErrorAction SilentlyContinue) -and $(try { git rev-parse --git-dir 2>$null | Out-Null; $LASTEXITCODE -eq 0 } catch { $false }) -and "
+    : "";
+  const notWritable = NOT_WRITABLE_WORDS.join("|");
+  return `if (${hasGit}"$(git rev-parse HEAD)" -ne '${sha}') { $launchsetMoved = $false; $launchsetOut = ''; try { $launchsetOut = (git checkout --quiet --detach ${sha} 2>&1 | Out-String); $launchsetMoved = $LASTEXITCODE -eq 0 } catch { $launchsetOut = "$_" }; if (-not $launchsetMoved) { if ($launchsetOut -match '${notWritable}') { ${fallback} } else { [Console]::Error.WriteLine($launchsetOut); exit 1 } } }`;
 }
 
 const SH_LINES: ShellLines = {
@@ -716,15 +736,17 @@ export function inspectTargetJobs(input: TargetJobsInput): {
   if (input.matrix.length === 0) return { warnings, notInterruptible, beforeScripts };
   const jobs: Record<string, unknown> = {};
   let defaults: Record<string, unknown> = {};
+  // GitLab merges the files' keys: a job (or `default`) defined in two files gets the keys of
+  // both, the later file's winning per key.
   for (const file of input.includes ?? []) {
     const doc = checkTemplateFile(file.path, file.text);
-    Object.assign(jobs, doc);
-    if (isRecord(doc.default)) defaults = { ...defaults, ...doc.default };
+    mergeInto(jobs, doc);
+    if (isRecord(doc.default)) defaults = mergeInto({ ...defaults }, doc.default);
   }
   const targets = parseGitLabYaml(input.targetsText ?? "");
   if (isRecord(targets)) {
-    Object.assign(jobs, targets);
-    if (isRecord(targets.default)) defaults = { ...defaults, ...targets.default };
+    mergeInto(jobs, targets);
+    if (isRecord(targets.default)) defaults = mergeInto({ ...defaults }, targets.default);
   }
   const targetsInclude = isRecord(targets) && "include" in targets;
   for (const target of input.matrix) {
@@ -741,6 +763,18 @@ export function inspectTargetJobs(input: TargetJobsInput): {
     beforeScripts.set(target, beforeScriptSource(jobs, defaults, name, path, targetsInclude));
   }
   return { warnings, notInterruptible, beforeScripts };
+}
+
+/** Deep-merge `from` into `into` as GitLab merges included files (lists are replaced). */
+function mergeInto(
+  into: Record<string, unknown>,
+  from: Record<string, unknown>,
+): Record<string, unknown> {
+  for (const [key, value] of Object.entries(from)) {
+    const old = into[key];
+    into[key] = isRecord(old) && isRecord(value) ? mergeInto({ ...old }, value) : value;
+  }
+  return into;
 }
 
 /**
