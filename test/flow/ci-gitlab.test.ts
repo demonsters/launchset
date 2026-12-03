@@ -276,6 +276,7 @@ describe("createContext on GitLab", () => {
       const headers = new Headers(init?.headers);
       seen.job = headers.get("job-token");
       seen.private = headers.get("private-token");
+      seen.authorization = headers.get("authorization");
       return new Response("[]", { status: 200 });
     }) as typeof fetch;
     try {
@@ -283,7 +284,7 @@ describe("createContext on GitLab", () => {
     } finally {
       globalThis.fetch = original;
     }
-    expect(seen).toEqual({ job: "jobtok", private: null });
+    expect(seen).toEqual({ job: "jobtok", private: null, authorization: null });
   });
 
   it("no token at all: no forge", async () => {

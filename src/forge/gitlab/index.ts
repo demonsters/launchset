@@ -24,9 +24,16 @@ export { GitLabError, type StatusHints } from "./errors.ts";
 export { REQUIRED_TOKEN_SCOPES } from "./permissions.ts";
 
 export interface GitLabOptions {
-  /** A project, group or personal access token, or `CI_JOB_TOKEN` with `tokenKind: "job"`. */
+  /**
+   * A project, group or personal access token, an OAuth token (glab's, say), or `CI_JOB_TOKEN`
+   * with `tokenKind: "job"`.
+   */
   token: string;
-  /** `private` (default): sent as `PRIVATE-TOKEN`; `job`: `CI_JOB_TOKEN`, sent as `JOB-TOKEN`. */
+  /**
+   * `private` (default): sent as `Authorization: Bearer`, which GitLab accepts for access tokens
+   * and OAuth tokens alike (`PRIVATE-TOKEN` rejects OAuth tokens); `job`: `CI_JOB_TOKEN`, sent
+   * as `JOB-TOKEN`.
+   */
   tokenKind?: "private" | "job";
   /** Full project path, e.g. `group/sub/project` (`CI_PROJECT_PATH`). */
   repository: string;
@@ -292,7 +299,7 @@ export function createGitLab(options: GitLabOptions): GitLabForge {
   const serverUrl = (options.serverUrl || apiUrl.replace(/\/api\/v4$/, "")).replace(/\/+$/, "");
   const links = forgeLinks({ host: "gitlab", serverUrl, repository });
   const headers: Record<string, string> = {
-    [tokenKind === "job" ? "JOB-TOKEN" : "PRIVATE-TOKEN"]: token,
+    ...(tokenKind === "job" ? { "JOB-TOKEN": token } : { Authorization: `Bearer ${token}` }),
     "User-Agent": "launchset",
     Accept: "application/json",
   };

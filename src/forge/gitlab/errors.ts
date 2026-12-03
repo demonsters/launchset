@@ -42,6 +42,15 @@ export function apiMessage(data: unknown, fallback: string): string {
 /** Hints of one call by HTTP status, in place of the general ones (not for `CI_JOB_TOKEN`). */
 export type StatusHints = Partial<Record<number, string>>;
 
+/** The server's host (with a port, if any) of an API URL, as glab names hosts. */
+function hostOf(apiUrl: string): string {
+  try {
+    return new URL(apiUrl).host;
+  } catch {
+    return "<your GitLab host>";
+  }
+}
+
 function hintFor(
   status: number | undefined,
   message: string,
@@ -57,7 +66,7 @@ function hintFor(
     case 401:
       return job
         ? "CI_JOB_TOKEN was rejected (the job may have finished). Set LAUNCHSET_TOKEN to a project or group access token."
-        : "The token is invalid or expired. LAUNCHSET_TOKEN must be a valid project or group access token with the `api` scope.";
+        : `The token is invalid or expired. LAUNCHSET_TOKEN must be a valid project or group access token with the \`api\` scope. For commands you run by hand, such as \`launchset mark\`, glab's token works too: LAUNCHSET_TOKEN=$(glab config get token --host ${hostOf(info.apiUrl)}) launchset mark …`;
     case 403:
       if (job) {
         return "CI_JOB_TOKEN can't do this (it can only read merge requests and notes). Set LAUNCHSET_TOKEN to a project or group access token.";
