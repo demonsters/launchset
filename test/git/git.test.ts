@@ -506,6 +506,62 @@ describe.skipIf(process.getuid?.() === 0)("a checkout whose .git isn't writable"
     expect(repo.git("symbolic-ref", "--short", "HEAD")).toBe("main");
   });
 
+  it("keeps the checkout's settings as git resolves them there (includeIf, config.worktree)", async () => {
+    const { repo, remote } = repoWithRemote();
+    const head = repo.head();
+    // origin fetches from `remote` and pushes to `pushTo`, through an includeIf of the checkout.
+    const pushTo = tempDir("push");
+    sh(pushTo, "init", "--quiet", "--bare", "-b", "main");
+    writeFileSync(join(repo.dir, "push.inc"), `[remote "origin"]\n\tpushurl = ${pushTo}\n`);
+    repo.git("config", `includeIf.gitdir:${join(repo.dir, ".git")}.path`, "../push.inc");
+    // A setting of the worktree scope, with extensions.worktreeConfig spelled `yes`.
+    repo.git("config", "extensions.worktreeConfig", "yes");
+    repo.git("config", "--worktree", "user.name", 'Worktree "Name"');
+    const gitDir = join(repo.dir, ".git");
+    const git = new Git({ cwd: repo.dir });
+    setWritable(gitDir, false);
+    try {
+      await git.fetchTags();
+      expect(git.scratchDir).toBeDefined();
+      expect(await git.createAndPushTag("launchset/web@1.0.0", head)).toBe("created");
+      expect(await git.run(["config", "user.name"])).toBe('Worktree "Name"');
+    } finally {
+      setWritable(gitDir, true);
+    }
+    expect(sh(pushTo, "rev-parse", "launchset/web@1.0.0")).toBe(head);
+    expect(sh(remote, "tag", "--list")).toBe("");
+  });
+
+  it("works in a checkout without commits, and keeps a tag that isn't pushed in .git", async () => {
+    const { remote } = repoWithRemote();
+    sh(remote, "tag", "v1.0.0", "main");
+    const dir = tempDir("unborn");
+    sh(dir, "init", "--quiet", "-b", "main");
+    sh(dir, "remote", "add", "origin", remote);
+    const gitDir = join(dir, ".git");
+    const git = new Git({ cwd: dir });
+    setWritable(gitDir, false);
+    try {
+      await git.fetchTags();
+      expect((await git.tags()).map((t) => t.name)).toEqual(["v1.0.0"]);
+    } finally {
+      setWritable(gitDir, true);
+    }
+
+    // Without a push, a tag only matters in the checkout: no scratch dir for it.
+    const local = initRepo();
+    const sha = local.commit("a");
+    const localGit = new Git({ cwd: local.dir });
+    setWritable(join(local.dir, ".git"), false);
+    try {
+      const error = await localGit.createTag("v1.0.0", sha).catch((e: unknown) => e);
+      expect((error as GitError).reason).toBe("local-write");
+      expect(localGit.scratchDir).toBeUndefined();
+    } finally {
+      setWritable(join(local.dir, ".git"), true);
+    }
+  });
+
   it("a shallow clone fetches the history a tag needs", async () => {
     const { repo, remote } = repoWithRemote();
     const old = repo.head();

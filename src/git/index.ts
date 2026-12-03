@@ -508,13 +508,61 @@ export function isLocalWriteFailure(stderr: string): boolean {
     if (line.includes("unable to unlink")) return false;
     if (line.includes("insufficient permission for adding an object")) return true;
     // A reftable repository reports a refs folder it can't write as an I/O error.
-    if (line.startsWith("reftable:") && /i\/o error|permission denied/.test(line)) return true;
+    if (line.includes("reftable:") && /i\/o error|permission denied/.test(line)) return true;
     const denied =
       /permission denied|read-only file system|operation not permitted|unable to create directory for/.test(
         line,
       );
-    return denied && /(^|[\s'/])\.git\/|\.lock'|\.lock\b|fetch_head|\/refs\//.test(line);
+    return denied && /(^|[\s'/])\.git\/|\.lock'|\.lock\b|fetch_head/.test(line);
   });
+}
+
+/** Settings the scratch git dir sets itself (or must not have), not copied from the checkout. */
+const SCRATCH_OWN_KEYS =
+  /^(core\.(repositoryformatversion|bare|worktree)|extensions\..*|include\..*|includeif\..*)$/;
+
+/**
+ * The local and worktree settings from `git config --list --show-scope -z` (`scope\0key\nvalue\0`;
+ * a key without `=` has no value), in order.
+ */
+function repoConfig(out: string): [key: string, value: string | undefined][] {
+  const parts = out.split("\0");
+  const entries: [string, string | undefined][] = [];
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const scope = parts[i];
+    const entry = parts[i + 1] ?? "";
+    if (scope !== "local" && scope !== "worktree") continue;
+    const newline = entry.indexOf("\n");
+    entries.push(
+      newline < 0 ? [entry, undefined] : [entry.slice(0, newline), entry.slice(newline + 1)],
+    );
+  }
+  return entries;
+}
+
+/** A config value, quoted and escaped for a config file. */
+function configValue(value: string): string {
+  const escaped = value
+    .replaceAll("\\", "\\\\")
+    .replaceAll('"', '\\"')
+    .replaceAll("\n", "\\n")
+    .replaceAll("\t", "\\t");
+  return `"${escaped}"`;
+}
+
+/** One setting (`section.sub.name`) as config file lines. */
+function configLines(key: string, value: string | undefined): string[] {
+  const first = key.indexOf(".");
+  const last = key.lastIndexOf(".");
+  if (first < 0) return [];
+  const section = key.slice(0, first);
+  const name = key.slice(last + 1);
+  const sub = first === last ? undefined : key.slice(first + 1, last);
+  const header =
+    sub === undefined
+      ? `[${section}]`
+      : `[${section} "${sub.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"]`;
+  return [header, value === undefined ? `\t${name}` : `\t${name} = ${configValue(value)}`];
 }
 
 /** git subcommands that change HEAD, the index or the work tree. */
@@ -717,13 +765,11 @@ export class Git {
       .trim();
     const head = branch.startsWith("refs/") ? "" : await read(["rev-parse", "--verify", "HEAD"]);
     const refs = await read(["for-each-ref", "--format=%(objectname) %(refname) %(symref)"]);
-    const setting = async (key: string) =>
-      (await this.#spawn(["config", "--file", join(commonDir, "config"), "--get", key], {})).stdout
-        .toString("utf8")
-        .trim();
-    const formatVersion = (await setting("core.repositoryformatversion")) || "0";
-    const objectFormat = await setting("extensions.objectformat");
-    const worktreeConfig = (await setting("extensions.worktreeconfig")) === "true";
+    // The repository's own settings (local and worktree scope), as git resolves them here:
+    // includes and `includeIf "gitdir:…"` apply to the checkout, not to the copy.
+    const own = repoConfig(await read(["config", "--list", "--show-scope", "-z"]));
+    const formatVersion = own.find(([key]) => key === "core.repositoryformatversion")?.[1];
+    const objectFormat = own.find(([key]) => key === "extensions.objectformat")?.[1];
 
     const dir = mkdtempSync(join(tmpdir(), "launchset-git-"));
     process.once("exit", () => rmSync(dir, { recursive: true, force: true }));
@@ -759,26 +805,19 @@ export class Git {
         packed.push(`${sha} ${name}`);
       }
     }
-    writeFileSync(join(dir, "packed-refs"), `${packed.join("\n")}\n`);
-    // The checkout's own config, included (so its relative includes resolve as before), under
-    // the copy's repository format: its refs in files, and no work tree of its own
-    // (GIT_WORK_TREE names the checkout).
-    const includes = [join(commonDir, "config")];
-    if (worktreeConfig && existsSync(join(gitDir, "config.worktree"))) {
-      includes.push(join(gitDir, "config.worktree"));
-    }
-    const quote = (path: string) => `"${path.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
+    if (packed.length > 0) writeFileSync(join(dir, "packed-refs"), `${packed.join("\n")}\n`);
+    // The checkout's settings, under the copy's repository format: its refs in files, and no
+    // work tree of its own (GIT_WORK_TREE names the checkout).
     writeFileSync(
       join(dir, "config"),
       [
         "[core]",
-        `\trepositoryformatversion = ${objectFormat ? "1" : formatVersion === "1" ? "1" : "0"}`,
+        `\trepositoryformatversion = ${objectFormat || formatVersion === "1" ? "1" : "0"}`,
         "\tbare = false",
-        ...(objectFormat ? ["[extensions]", `\tobjectFormat = ${objectFormat}`] : []),
-        "[include]",
-        ...includes.map((path) => `\tpath = ${quote(path)}`),
-        "[core]",
-        "\tbare = false",
+        ...(objectFormat ? ["[extensions]", `\tobjectFormat = ${configValue(objectFormat)}`] : []),
+        ...own
+          .filter(([key]) => !SCRATCH_OWN_KEYS.test(key))
+          .flatMap(([key, value]) => configLines(key, value)),
         "",
       ].join("\n"),
     );
@@ -1218,10 +1257,13 @@ export class Git {
     return false;
   }
 
-  /** Create a lightweight local tag. */
-  async createTag(name: string, sha: string): Promise<void> {
+  /**
+   * Create a lightweight local tag. With `pushed` (it is pushed next), a `.git` launchset can't
+   * write switches to the scratch git dir; a tag that only stays local must be in the checkout.
+   */
+  async createTag(name: string, sha: string, options: { pushed?: boolean } = {}): Promise<void> {
     assertRefName("tag", name);
-    await this.run(["tag", name, sha], { scratch: true });
+    await this.run(["tag", name, sha], { scratch: options.pushed === true });
   }
 
   async deleteLocalTag(name: string): Promise<void> {
@@ -1301,7 +1343,7 @@ export class Git {
     sha: string,
     options: PushTagOptions = {},
   ): Promise<PushResult> {
-    await this.createTag(name, sha);
+    await this.createTag(name, sha, { pushed: true });
     try {
       return await this.pushTag(name, options);
     } catch (error) {
@@ -1341,7 +1383,8 @@ export class Git {
   async createBranch(name: string, sha: string): Promise<void> {
     assertRefName("branch", name);
     assertRefName("commit", sha);
-    await this.run(["branch", "--no-track", name, sha]);
+    // Only a ref: a `.git` launchset can't write switches to the scratch git dir.
+    await this.run(["branch", "--no-track", name, sha], { scratch: true });
   }
 
   /** Create (or reset) branch `name` at `startPoint` and check it out. */
