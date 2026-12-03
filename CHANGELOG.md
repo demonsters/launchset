@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.1 (2026-12-03)
+
+### Patch changes
+- GitLab: a build job that retries an unfinished release (or a merged results pipeline) no longer fails when its image runs as another user than the runner's clone, such as `cimg/android` as `circleci`. Before, its `git checkout` of the release commit stopped the job with `.git/index.lock: Permission denied` before anything was built. ([#57](https://github.com/demonsters/launchset/pull/57), @rene-demonsters)
+    When `.git` isn't writable, the job now keeps HEAD and the index in a temporary folder of its own and sets `GIT_DIR` and `GIT_WORK_TREE` to it for the rest of the job. The checkout also runs before your `before_script` now, so a `before_script` that installs dependencies installs the release commit's, not the pipeline commit's. If the image only gets git, or trusts the checkout (`safe.directory`), in your `before_script`, the checkout comes right after it. In a job that takes the `GIT_DIR` path, a step that runs git in another repository (a git dependency, `fastlane match`) needs `unset GIT_DIR GIT_WORK_TREE` first.
+- `finalize` no longer releases a version when a target's marker tag points to another commit than the release commit. Before, a marker such as `launchset/web@2.0.0` left on another commit by an abandoned attempt, or pushed by hand, counted as shipped, and `finalize` pushed `v2.0.0` although `web` never shipped the release commit. ([#57](https://github.com/demonsters/launchset/pull/57), @rene-demonsters)
+    Such a marker doesn't count anymore. `finalize` fails and names it, the release job refuses to publish (it would build and upload, then fail to mark), and `launchset status` shows it under the unfinished release. launchset never moves tags: delete the marker if nothing shipped from that commit, or release a new version.
+
 ## 1.5.0 (2026-12-03)
 
 ### Minor changes
