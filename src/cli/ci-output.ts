@@ -17,10 +17,13 @@ import type { FlowContext, FlowResult, Logger } from "../flow/index.ts";
 import { ciSystemOf, outputsFor } from "../flow/index.ts";
 import {
   type ChildTarget,
+  checkoutSha,
+  childJobName,
   DEFAULT_TARGETS_FILE,
   inspectTargetJobs,
   PLAN_JOBS,
   renderChildPipeline,
+  targetJobName,
 } from "../templates/gitlab-child.ts";
 import { psQuote } from "../templates/gitlab-yaml.ts";
 import { ciEnabled, ciFileName, ciFilePath, readCiFile, writeCiFile } from "./ci-files.ts";
@@ -274,23 +277,31 @@ export async function childPipelineFor(
   const { include } = gitlabSettings(context.config);
   const includes = [];
   for (const path of include) includes.push({ path, text: await read(path) });
-  const { warnings, notInterruptible } = inspectTargetJobs({
+  const { warnings, notInterruptible, beforeScripts } = inspectTargetJobs({
     targetsText: await read(DEFAULT_TARGETS_FILE),
     includes,
     matrix: builds,
     kind: request.kind,
   });
   for (const warning of warnings) context.log.warn(warning);
+  const currentSha = context.ci.sha ?? (await context.git.headSha().catch(() => undefined));
+  const sha = checkoutSha({ plan, currentSha });
   const targets: Record<string, ChildTarget> = {};
   for (const name of builds) {
     const target = context.config.targets[name];
+    const before = beforeScripts.get(name);
     targets[name] = {
       ...(target ? { shell: targetShell(target) } : {}),
       ...(target?.after?.length ? { after: target.after } : {}),
       ...(notInterruptible.has(name) ? { notInterruptible: true } : {}),
+      ...(before ? { beforeScript: before } : {}),
     };
+    if (sha && before?.kind === "unknown") {
+      context.log.warn(
+        `${childJobName(request.kind, name)} checks out ${sha.slice(0, 7)} (the plan's commit, not this pipeline's) after the before_script of ${targetJobName(name)}: launchset can't tell where that before_script comes from (${before.why}). If it installs dependencies, they are this pipeline's commit's; move that step to script.`,
+      );
+    }
   }
-  const currentSha = context.ci.sha ?? (await context.git.headSha().catch(() => undefined));
   return renderChildPipeline({
     plan,
     kind: request.kind,

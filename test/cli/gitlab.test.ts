@@ -6,6 +6,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { shCheckout } from "../../src/templates/gitlab-child.ts";
 import { GitLabReference, parseGitLabYaml } from "../../src/templates/gitlab-yaml.ts";
 import {
   FakeGitLab,
@@ -251,6 +252,37 @@ describe("plan --gitlab", () => {
     ]);
     // The ship plan builds the release commit (v1.4.0), one commit behind HEAD.
     expect(read(f.dir, "launchset-child.yml")).toContain("git checkout --quiet --detach");
+  });
+
+  it("a plan for an older commit checks it out before the target's before_script", async () => {
+    const f = fixtureRepo();
+    f.repo.commit("Targets", {
+      ".gitlab/launchset-targets.yml":
+        ".launchset-ios:\n  tags: [macos]\n  before_script: [bundle install]\n  script: [make]\n",
+    });
+    const sha = f.repo.git("rev-parse", "v1.4.0");
+    const r = await cli(["plan", "--target", "ios", "--gitlab", "-"], { cwd: f.dir });
+    expect(r.code).toBe(0);
+    const doc = parseGitLabYaml(r.stdout) as Record<string, { before_script?: unknown[] }>;
+    expect(doc["build-ios"]?.before_script).toEqual([
+      'cd "$CI_PROJECT_DIR"',
+      shCheckout(sha, { ifGit: true }),
+      new GitLabReference([".launchset-ios", "before_script"]),
+    ]);
+    expect(r.stderr).not.toContain("can't tell where that before_script comes from");
+
+    // An include in the targets file may set it: the checkout stays in script, with a warning.
+    f.repo.commit("Include", {
+      ".gitlab/launchset-targets.yml":
+        "include: [{ local: .gitlab/more.yml }]\n.launchset-ios:\n  tags: [macos]\n  script: [make]\n",
+    });
+    const unknown = await cli(["plan", "--target", "ios", "--gitlab", "-"], { cwd: f.dir });
+    expect(unknown.code).toBe(0);
+    const kept = parseGitLabYaml(unknown.stdout) as Record<string, { before_script?: unknown }>;
+    expect(kept["build-ios"]?.before_script).toBeUndefined();
+    expect(unknown.stderr).toContain(
+      `build-ios checks out ${sha.slice(0, 7)} (the plan's commit, not this pipeline's) after the before_script of .launchset-ios: launchset can't tell where that before_script comes from (.gitlab/launchset-targets.yml has an include, which may set it).`,
+    );
   });
 
   it("writes to the given file, and fails without a targets file", async () => {
