@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.5.0 (2026-12-03)
+
+### Minor changes
+- GitLab commands accept OAuth tokens, such as glab's (`LAUNCHSET_TOKEN=$(glab config get token --host gitlab.com)`). launchset now sends GitLab tokens as `Authorization: Bearer` instead of `PRIVATE-TOKEN`; `CI_JOB_TOKEN` is still sent as `JOB-TOKEN`. ([#55](https://github.com/demonsters/launchset/pull/55), @rene-demonsters)
+
+### Patch changes
+- `launchset stamp` replaces a build file it can't write in place (one another user owns, in a folder the job can write), as it already did for the `--ci` files, instead of failing with `EACCES`. ([#54](https://github.com/demonsters/launchset/pull/54), @rene-demonsters)
+- `launchset mark --version` for a manual target reads the release before it pushes the marker tag, so a missing or rejected token no longer leaves a pushed marker behind. When the release update still fails after the push, the error says the marker was pushed and that running the same `mark` again finishes it. ([#39](https://github.com/demonsters/launchset/pull/39), @rene-demonsters)
+- `launchset mark` works in a checkout whose `.git` the job's user can't write, such as a GitLab build job whose image runs as another user than the runner that cloned it (`cimg/android` runs as `circleci`). It used to fail after the upload, so the release never finished. ([#54](https://github.com/demonsters/launchset/pull/54), @rene-demonsters)
+    When git can't write `.git`, launchset runs it in a temporary copy that borrows the checkout's objects, so it can still fetch the tags and push the marker. A git command that fails because it can't write `.git` gets a hint about the checkout's owner, not one saying the token lacks push access.
+
 ## 1.4.0 (2026-12-02)
 
 ### Minor changes
