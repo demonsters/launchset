@@ -27,7 +27,7 @@ import {
 } from "../core/plan-common.ts";
 import type { ReleaseEvent, ReleaseInput } from "../core/release.ts";
 import type { ChangesetOrigin } from "../core/release-pr.ts";
-import { lastReleaseTag, versionTagShas } from "../core/tags.ts";
+import { byVotes, lastReleaseTag, versionTagShas } from "../core/tags.ts";
 import type { Changeset } from "../core/types.ts";
 import { findBotPrsWithoutChangeset } from "../forge/bot-prs.ts";
 import { changelogInfoFor } from "../forge/changelog-info.ts";
@@ -35,6 +35,7 @@ import type { TagRef } from "../git/index.ts";
 import {
   findReleaseCommit,
   headIsReleaseCommit,
+  introducesVersion,
   type ReadVersion,
   versionReader,
 } from "../git/release-commit.ts";
@@ -284,8 +285,10 @@ export async function findReleaseCommitFor(
 
 /**
  * The commit a partial tag or a marker tag of `version` points to, when it's an ancestor of
- * (or equal to) `head`. Markers and partial tags sit on the release commit, so this is the
- * release commit once any target shipped.
+ * (or equal to) `head` and the commit that brought the root version to `version`. Markers and
+ * partial tags sit on the release commit, so this is the release commit once any target
+ * shipped. A marker on another commit (made by hand, or left from an abandoned attempt) is
+ * never taken for it: it's a conflict the plan reports.
  */
 export async function taggedReleaseCommit(
   context: FlowContext,
@@ -293,8 +296,18 @@ export async function taggedReleaseCommit(
   version: string,
   head = "HEAD",
 ): Promise<string | undefined> {
-  for (const sha of versionTagShas(tags, version, { partial: true })) {
-    if (await context.git.isAncestor(sha, head)) return sha;
+  const partial = tags.index.partials.get(version);
+  const partialSha = partial === undefined ? undefined : tags.shas.get(partial);
+  // The partial tag's commit first (launchset made it there), then the markers' by votes.
+  const candidates = new Set([
+    ...(partialSha === undefined ? [] : [partialSha]),
+    ...byVotes(versionTagShas(tags, version, { partial: false })),
+  ]);
+  let reader: ReadVersion | undefined;
+  for (const sha of candidates) {
+    if (!(await context.git.isAncestor(sha, head))) continue;
+    reader ??= await rootVersionReader(context);
+    if (await introducesVersion(context.git, sha, version, reader)) return sha;
   }
   return undefined;
 }

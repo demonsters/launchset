@@ -29,9 +29,9 @@ import {
   autoTargetsAt,
   type MarkerConflict,
   releaseTag,
+  taggedVersionSha,
   takenVersions,
   unfinishedReleases,
-  versionTagShas,
 } from "./tags.ts";
 import type { Bump } from "./types.ts";
 import { parseMaintenanceBranch, releaseBump, releaseVersion } from "./versions.ts";
@@ -131,7 +131,7 @@ export function computeStatus(input: StatusInput): StatusData {
   const unfinished = unfinishedReleases(index).map((version) => {
     const releaseSha =
       (version === input.version ? input.releaseCommit : undefined) ??
-      versionTagShas(input.tags, version, { partial: true })[0] ??
+      taggedVersionSha(input.tags, version, { partial: true }) ??
       "";
     const at = autoTargetsAt(input.tags, config, version, releaseSha);
     return { version, releaseSha, ...at };

@@ -37,8 +37,8 @@ import {
   lastReleaseTag,
   latestRelease,
   releaseTag,
+  taggedVersionSha,
   takenVersions,
-  versionTagShas,
 } from "./tags.ts";
 import type { Changeset, Plan, RunInfo } from "./types.ts";
 import {
@@ -508,7 +508,7 @@ function planPublish(
 
 /** Commit of a marker tag of `version` (markers sit on the release commit). */
 function markerCommit(input: ReleaseInput, version: string): string | undefined {
-  return versionTagShas(input.tags, version, { partial: false })[0];
+  return taggedVersionSha(input.tags, version, { partial: false });
 }
 
 /** Commits newer than `sha` (the list is newest first); all of them when `sha` isn't in it. */

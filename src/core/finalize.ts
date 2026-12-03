@@ -40,7 +40,7 @@ import {
   partialTag,
   releasesAfter,
   releaseTag,
-  versionTagShas,
+  taggedVersionSha,
 } from "./tags.ts";
 import type { Plan } from "./types.ts";
 import { isPlainVersion } from "./versions.ts";
@@ -191,7 +191,7 @@ export function finalizeCandidates(
     if (![...targets].some((t) => auto.has(t))) continue;
     const partial = tags.index.partials.get(v);
     if (partial !== undefined && releasesWithTag?.has(partial)) continue;
-    const sha = versionTagShas(tags, v, { partial: true })[0];
+    const sha = taggedVersionSha(tags, v, { partial: true });
     if (sha !== undefined) candidates.push({ version: v, sha });
   }
   return candidates.sort((a, b) => semver.compare(a.version, b.version));

@@ -211,6 +211,30 @@ export function versionTagShas(
   });
 }
 
+/**
+ * The release commit the tags of `version` show: its partial tag's commit (launchset makes it
+ * on the release commit), else the commit most of its markers point to (the first of a tie, in
+ * tag order). A stray marker on another commit (made by hand, or left from an abandoned
+ * attempt) doesn't outvote the ones launchset made.
+ */
+export function taggedVersionSha(
+  tags: { index: TagIndex; shas: ReadonlyMap<string, string> },
+  version: string,
+  options: { partial: boolean },
+): string | undefined {
+  const partial = options.partial ? tags.index.partials.get(version) : undefined;
+  const partialSha = partial === undefined ? undefined : tags.shas.get(partial);
+  if (partialSha !== undefined) return partialSha;
+  return byVotes(versionTagShas(tags, version, { partial: false }))[0];
+}
+
+/** Distinct commits, the most frequent first (the first seen of a tie). */
+export function byVotes(shas: readonly string[]): string[] {
+  const counts = new Map<string, number>();
+  for (const sha of shas) counts.set(sha, (counts.get(sha) ?? 0) + 1);
+  return [...counts.keys()].sort((a, b) => (counts.get(b) ?? 0) - (counts.get(a) ?? 0));
+}
+
 /** Released versions, newest first. */
 export function releasedVersions(index: TagIndex): string[] {
   return [...index.releases.keys()].sort(semver.rcompare);
