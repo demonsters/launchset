@@ -438,8 +438,8 @@ describe("tags", () => {
 
 // A checkout another user owns (a GitLab runner clones as root, the job's image runs as another
 // user): git can read .git but not write it. Root can write anything.
-describe.skipIf(process.getuid?.() === 0)("tags in a checkout whose .git isn't writable", () => {
-  it("reads the remote's tags and pushes tags without writing .git", async () => {
+describe.skipIf(process.getuid?.() === 0)("a checkout whose .git isn't writable", () => {
+  it("fetches, tags and pushes in a scratch git dir, without writing .git", async () => {
     const { repo, remote } = repoWithRemote();
     const base = repo.head();
     const other = cloneRepo(remote);
@@ -449,28 +449,55 @@ describe.skipIf(process.getuid?.() === 0)("tags in a checkout whose .git isn't w
     other.git("tag", "-a", "-m", "annotated", "v2.0.0", side);
     other.git("push", "--quiet", "origin", "v1.0.0", "v2.0.0");
     const next = repo.commit("next");
+    const gitDir = join(repo.dir, ".git");
+    const before = sh(repo.dir, "for-each-ref");
     const git = new Git({ cwd: repo.dir });
-    setWritable(join(repo.dir, ".git"), false);
+    setWritable(gitDir, false);
     try {
       await git.fetchTags();
+      expect(git.scratchDir).toBeDefined();
       expect(await git.tags()).toEqual([
         { name: "v1.0.0", sha: base },
         { name: "v2.0.0", sha: side },
       ]);
-      // v2.0.0's commit isn't in the checkout, so HEAD doesn't reach it.
+      // The tags are real refs there: ranges and the fetched commits work.
       expect(await git.tagsMerged("HEAD")).toEqual([{ name: "v1.0.0", sha: base }]);
-      expect(await git.tagSha("v2.0.0")).toBe(side);
+      expect((await git.logRange("v1.0.0..HEAD")).map((c) => c.sha)).toEqual([next]);
+      expect(await git.isAncestor("v2.0.0", "HEAD")).toBe(false);
 
       expect(await git.createAndPushTag("launchset/web@1.0.0", base)).toBe("created");
-      expect(await git.tagSha("launchset/web@1.0.0")).toBe(base);
       expect(sh(remote, "rev-parse", "launchset/web@1.0.0")).toBe(base);
       expect(await git.pushTag("launchset/web@1.0.0")).toBe("up-to-date");
-      // Another commit's tag on the remote: rejected, as with a local tag.
-      await expect(git.createAndPushTag("v1.0.0", next)).rejects.toBeInstanceOf(TagExistsError);
+      // An annotated tag the remote already has is up to date, not a conflict.
+      expect(await git.pushTag("v2.0.0")).toBe("up-to-date");
+      await expect(git.createAndPushTag("v1.0.0", next)).rejects.toThrow(/already exists/);
+      expect(await git.isClean()).toBe(true);
     } finally {
-      setWritable(join(repo.dir, ".git"), true);
+      setWritable(gitDir, true);
     }
-    expect(repo.git("tag", "--list")).toBe("");
+    expect(sh(repo.dir, "for-each-ref")).toBe(before);
+  });
+
+  it("a shallow clone fetches the history a tag needs", async () => {
+    const { repo, remote } = repoWithRemote();
+    const old = repo.head();
+    repo.git("tag", "v1.0.0");
+    repo.commit("a");
+    repo.commit("b");
+    repo.git("push", "--quiet", "origin", "main", "v1.0.0");
+    const dir = tempDir("shallow");
+    sh(dir, "clone", "--quiet", "--depth", "1", "--no-tags", `file://${remote}`, ".");
+    const gitDir = join(dir, ".git");
+    const git = new Git({ cwd: dir });
+    setWritable(gitDir, false);
+    try {
+      await git.fetchTags();
+      expect(await git.tryRevParse("refs/tags/v1.0.0")).toBe(old);
+      expect(await git.createAndPushTag("launchset/web@1.0.0", old)).toBe("created");
+    } finally {
+      setWritable(gitDir, true);
+    }
+    expect(sh(remote, "rev-parse", "launchset/web@1.0.0")).toBe(old);
   });
 });
 

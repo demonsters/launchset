@@ -17,10 +17,24 @@
  * the remote URL (a GitLab runner clones with `https://gitlab-ci-token:<job token>@…`). The
  * basic-auth user is `x-access-token` on GitHub and `oauth2` on GitLab (any non-blank user
  * works with a GitLab access token).
+ *
+ * A checkout whose `.git` launchset's user can't write (a GitLab runner clones as root, and the
+ * job's image may run as another user, such as cimg/android's circleci): the first command that
+ * fails to write it switches to a scratch copy ({@link Git.scratch}) and runs again there.
  */
 
 import { execFile } from "node:child_process";
-import { posix, relative, sep } from "node:path";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { EXPECTED_ERROR } from "../core/errors.ts";
 import { forgeHints, GITLAB_JOB_TOKEN_PUSH, gitPushHints } from "../core/forge-hints.ts";
 import { DEFAULT_SERVER_URLS, type ForgeHost } from "../core/forge-links.ts";
@@ -474,24 +488,22 @@ const GIT_FAILURES: Readonly<Record<ForgeHost, GitFailureWords>> = {
 };
 
 /**
- * Whether git's output says it couldn't write to the local repository: a ref or index lock it
- * can't create, an object it can't add, a file in `.git` it can't open for writing. Lines from
- * the remote (`remote: …`) and ssh's `Permission denied (publickey)` are the server's refusals,
- * not local ones.
+ * Whether git's output says it couldn't write to the local repository: a lock it can't create,
+ * a file or folder in `.git` it can't write, an object it can't add. Only lines that name the
+ * repository (`.git/…`, a `….lock`, the object database) count: the server's refusals
+ * (`remote: …`), ssh's own files (`~/.ssh`) and network errors (`unable to access 'https://…'`)
+ * don't.
  */
 export function isLocalWriteFailure(stderr: string): boolean {
   return stderr.split("\n").some((raw) => {
     const line = raw.trim().toLowerCase();
-    if (line.startsWith("remote:") || line.includes("publickey")) return false;
+    if (line.startsWith("remote:") || line.includes("://")) return false;
     if (line.includes("insufficient permission for adding an object")) return true;
-    // `cannot lock ref '…': unable to create directory for .git/refs/…` (a folder it can't write).
-    if (line.includes("unable to create directory for")) return true;
-    // `cannot lock ref '…': Unable to create '….lock': Permission denied`,
-    // `cannot open '.git/FETCH_HEAD': Permission denied`, `Read-only file system`.
-    return (
-      /permission denied|read-only file system|operation not permitted/.test(line) &&
-      /'[^']+'/.test(line)
-    );
+    const denied =
+      /permission denied|read-only file system|operation not permitted|unable to create directory for/.test(
+        line,
+      );
+    return denied && /(^|[\s'/])\.git\/|\.lock'|\.lock\b/.test(line);
   });
 }
 
@@ -509,8 +521,9 @@ function classifyFailure(
   const hints = forgeHints(host);
   const noToken = context.hasToken === false ? words.noTokenPush : undefined;
   // First: "Permission denied" on a lock file would otherwise read as a token without access.
-  if (isLocalWriteFailure(stderr))
+  if (isLocalWriteFailure(stderr)) {
     return { reason: "local-write", hint: hints.checkoutNotWritable };
+  }
   if (has(words.workflows)) return { reason: "workflows", hint: push.workflows };
   if (has(words.protected)) return { reason: "protected", hint: push.protected };
   if (has(words.declined)) return { reason: "protected", hint: push.declined };
@@ -560,12 +573,11 @@ export class Git {
   readonly #ownFiles: readonly string[];
   #prefix: Promise<string> | undefined;
   #remoteUrl: string | undefined;
-  /**
-   * Tags read from the remote (name → commit) when the checkout's `.git` isn't writable, so
-   * {@link fetchTags} couldn't store them, plus tags pushed without a local tag. Undefined while
-   * `.git` is writable. {@link tags} and {@link tagSha} see them as if they were fetched.
-   */
-  #remoteTags: Map<string, string> | undefined;
+  /** The scratch git dir in use ({@link scratch}), or the switch to it in progress. */
+  #scratch: Promise<string | undefined> | undefined;
+  #scratchDir: string | undefined;
+  /** The checkout's top level, for `GIT_WORK_TREE` in the scratch git dir. */
+  #scratchWorkTree: string | undefined;
 
   constructor(options: GitOptions) {
     this.cwd = options.cwd;
@@ -605,11 +617,93 @@ export class Git {
     return out.replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@/gi, "$1***@");
   }
 
-  /** Run git and return everything; throws only when git can't be started. */
+  /**
+   * Run git and return everything; throws only when git can't be started. A command that fails
+   * because it can't write the checkout's `.git` runs again in a scratch copy ({@link scratch}).
+   */
   async exec(args: string[], options: RunOptions = {}): Promise<RunResult> {
     const scope = options.auth && this.#token ? await this.#authScope() : undefined;
-    const result = await this.#spawn(args, options, scope);
+    const usedScratch = this.#scratchDir !== undefined;
+    let result = await this.#spawn(args, options, scope);
+    if (result.code !== 0 && !usedScratch && isLocalWriteFailure(result.stderr)) {
+      if ((await this.scratch()) !== undefined) result = await this.#spawn(args, options, scope);
+    }
     return { ...result, stdout: result.stdout.toString("utf8") };
+  }
+
+  /** The scratch git dir launchset works in, once `.git` turned out not to be writable. */
+  get scratchDir(): string | undefined {
+    return this.#scratchDir;
+  }
+
+  /**
+   * Switch to a scratch git dir: a temporary copy of `.git` without its objects (it borrows them
+   * through `objects/info/alternates`), with the same refs, HEAD, index, shallow list, config
+   * and excludes. Every later command runs there (`GIT_DIR`, `GIT_WORK_TREE`), so fetching,
+   * tagging and checking out work as usual and nothing is written to the checkout's `.git`.
+   * Tags and branches made there reach the remote only by push, which is all launchset needs.
+   * Removed when the process exits. Undefined when it can't be made (the caller's error stands).
+   */
+  scratch(): Promise<string | undefined> {
+    this.#scratch ??= this.#makeScratch().then(
+      (dir) => {
+        this.#scratchDir = dir;
+        return dir;
+      },
+      () => undefined,
+    );
+    return this.#scratch;
+  }
+
+  async #makeScratch(): Promise<string> {
+    const read = async (args: string[]) => {
+      const result = await this.#spawn(args, {});
+      if (result.code !== 0) throw new Error(result.stderr);
+      return result.stdout.toString("utf8").replace(/\n+$/, "");
+    };
+    const absolute = (path: string) => (isAbsolute(path) ? path : resolve(this.cwd, path));
+    const gitDir = absolute(await read(["rev-parse", "--git-dir"]));
+    const commonDir = absolute(await read(["rev-parse", "--git-common-dir"]));
+    const workTree = await read(["rev-parse", "--show-toplevel"]);
+    const head = await read(["rev-parse", "--verify", "HEAD"]);
+    const branch = (await this.#spawn(["symbolic-ref", "--quiet", "HEAD"], {})).stdout
+      .toString("utf8")
+      .trim();
+    const refs = await read(["for-each-ref", "--format=%(objectname) %(refname)"]);
+
+    const dir = mkdtempSync(join(tmpdir(), "launchset-git-"));
+    process.once("exit", () => rmSync(dir, { recursive: true, force: true }));
+    mkdirSync(join(dir, "objects", "info"), { recursive: true });
+    mkdirSync(join(dir, "refs", "heads"), { recursive: true });
+    mkdirSync(join(dir, "refs", "tags"), { recursive: true });
+    mkdirSync(join(dir, "info"), { recursive: true });
+    writeFileSync(join(dir, "objects", "info", "alternates"), `${join(commonDir, "objects")}\n`);
+    // Copied by content: the copies must be writable, whatever the originals' modes.
+    const copy = (from: string, to: string) => {
+      if (existsSync(from)) writeFileSync(join(dir, to), readFileSync(from));
+    };
+    copy(join(commonDir, "config"), "config");
+    copy(join(gitDir, "index"), "index");
+    copy(join(commonDir, "shallow"), "shallow");
+    if (gitDir !== commonDir) copy(join(gitDir, "shallow"), "shallow");
+    copy(join(commonDir, "info", "exclude"), join("info", "exclude"));
+    // A split index keeps its base in sharedindex.<sha> next to it.
+    for (const name of readdirSync(gitDir)) {
+      if (name.startsWith("sharedindex.")) copy(join(gitDir, name), name);
+    }
+    writeFileSync(join(dir, "HEAD"), branch.startsWith("refs/") ? `ref: ${branch}\n` : `${head}\n`);
+    // No `sorted` trait: git sorts the list itself.
+    const packed = refs.split("\n").filter((line) => / refs\//.test(line));
+    writeFileSync(join(dir, "packed-refs"), `${packed.join("\n")}\n`);
+    // The copy keeps its refs in files, whatever the checkout used, and has no work tree of
+    // its own (GIT_WORK_TREE names the checkout).
+    const config = ["config", "--file", join(dir, "config")];
+    for (const key of ["core.worktree", "extensions.refStorage", "extensions.worktreeConfig"]) {
+      await this.#spawn([...config, "--unset-all", key], {});
+    }
+    await read([...config, "core.bare", "false"]);
+    this.#scratchWorkTree = workTree;
+    return dir;
   }
 
   /**
@@ -643,6 +737,10 @@ export class Git {
       LANGUAGE: "C",
       ...options.env,
     };
+    if (this.#scratchDir !== undefined && this.#scratchWorkTree !== undefined) {
+      env.GIT_DIR = this.#scratchDir;
+      env.GIT_WORK_TREE = this.#scratchWorkTree;
+    }
     // No hooks for launchset's own git work (see NO_HOOKS).
     Object.assign(env, configEnv([["core.hooksPath", NO_HOOKS]], env));
     if (options.auth && this.#token) {
@@ -980,67 +1078,14 @@ export class Git {
 
   // --- tags ---------------------------------------------------------------------------
 
-  /**
-   * All local tags with the commit each points to, sorted by name (with tags {@link fetchTags}
-   * read from the remote when `.git` isn't writable).
-   */
+  /** All local tags with the commit each points to, sorted by name. */
   async tags(): Promise<TagRef[]> {
-    return this.#withRemoteTags(await this.#forEachTag([]));
+    return this.#forEachTag([]);
   }
 
   /** Tags whose commit is reachable from `ref`. */
   async tagsMerged(ref: string): Promise<TagRef[]> {
-    return this.#withRemoteTags(await this.#forEachTag([`--merged=${ref}`]), ref);
-  }
-
-  /**
-   * The commit tag `name` points to: the local tag, or one {@link fetchTags} read from the
-   * remote when `.git` isn't writable (it wins, as a forced fetch would replace the local one).
-   */
-  async tagSha(name: string): Promise<string | undefined> {
-    return this.#remoteTags?.get(name) ?? (await this.tryRevParse(`refs/tags/${name}`));
-  }
-
-  /**
-   * Local tags with the remote's tags read by {@link fetchTags} laid over them, as `git fetch
-   * --tags --force` would have stored them. With `merged`, only the ones reachable from it.
-   */
-  async #withRemoteTags(local: TagRef[], merged?: string): Promise<TagRef[]> {
-    if (this.#remoteTags === undefined) return local;
-    const byName = new Map(local.map((tag) => [tag.name, tag.sha]));
-    for (const [name, sha] of this.#remoteTags) {
-      if (byName.get(name) === sha) continue;
-      if (merged === undefined || (await this.#reaches(merged, sha))) byName.set(name, sha);
-      else byName.delete(name);
-    }
-    return [...byName]
-      .map(([name, sha]) => ({ name, sha }))
-      .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  }
-
-  /** Whether `ref` reaches `sha` (false when the commit isn't in the checkout). */
-  async #reaches(ref: string, sha: string): Promise<boolean> {
-    const args = ["merge-base", "--is-ancestor", sha, ref];
-    return (await this.exec(args)).code === 0;
-  }
-
-  /**
-   * The remote's tags and the commit each points to (annotated tags peeled), from `git
-   * ls-remote`: reads the remote without writing anything to `.git`.
-   */
-  async remoteTags(): Promise<Map<string, string>> {
-    const out = await this.run(["ls-remote", "--tags", this.remote], { auth: true });
-    const tags = new Map<string, string>();
-    const peeled = new Map<string, string>();
-    for (const line of out.split("\n")) {
-      const [sha, ref] = line.trim().split("\t");
-      if (!sha || !ref?.startsWith("refs/tags/")) continue;
-      const name = ref.slice("refs/tags/".length);
-      if (name.endsWith("^{}")) peeled.set(name.slice(0, -3), sha);
-      else tags.set(name, sha);
-    }
-    for (const [name, sha] of peeled) tags.set(name, sha);
-    return tags;
+    return this.#forEachTag([`--merged=${ref}`]);
   }
 
   async #forEachTag(extra: string[]): Promise<TagRef[]> {
@@ -1067,19 +1112,9 @@ export class Git {
     return tags;
   }
 
-  /**
-   * Fetch every tag from the remote, replacing local tags that differ. When git can't write to
-   * the checkout's `.git` (it belongs to another user: a GitLab runner clones as root, and the
-   * job's image may run as another user), the remote's tags are read with `git ls-remote`
-   * instead and kept in memory: {@link tags} and {@link tagSha} include them.
-   */
+  /** Fetch every tag from the remote, replacing local tags that differ. */
   async fetchTags(): Promise<void> {
-    const args = ["fetch", "--tags", "--force", "--quiet", this.remote];
-    const result = await this.exec(args, { auth: true });
-    if (result.code === 0) return;
-    const error = this.error(args, result);
-    if (error.reason !== "local-write") throw error;
-    this.#remoteTags = await this.remoteTags();
+    await this.run(["fetch", "--tags", "--force", "--quiet", this.remote], { auth: true });
   }
 
   /**
@@ -1120,20 +1155,10 @@ export class Git {
   async pushTag(name: string, options: PushTagOptions = {}): Promise<PushResult> {
     assertRefName("tag", name);
     const ref = `refs/tags/${name}`;
-    // A tag only known from the remote (read-only `.git`, see fetchTags) is pushed by commit.
-    const remoteOnly = this.#remoteTags?.get(name);
-    const source =
-      remoteOnly !== undefined && (await this.tryRevParse(ref)) !== remoteOnly ? remoteOnly : ref;
-    return this.#pushTag(name, source, options);
-  }
-
-  /** Push `source` (a local ref or a commit) to the remote tag `name`; see {@link pushTag}. */
-  async #pushTag(name: string, source: string, options: PushTagOptions): Promise<PushResult> {
-    const ref = `refs/tags/${name}`;
     const push = async (withOptions: boolean) => {
       const args = ["push", "--porcelain"];
       if (withOptions) args.push(...pushOptionArgs(options.pushOptions));
-      args.push(this.remote, `${source}:${ref}`);
+      args.push(this.remote, `${ref}:${ref}`);
       // Hooks are off anyway (NO_HOOKS). This also tells git-lfs there's nothing to upload,
       // should its hook run: launchset's tags point at commits that are already on the remote.
       return {
@@ -1176,7 +1201,7 @@ export class Git {
     }
     const remoteObject = remote.get(ref);
     if (remoteObject === undefined) throw pushError;
-    const ours = await this.run(["rev-parse", "--verify", "--end-of-options", source]);
+    const ours = await this.run(["rev-parse", "--verify", "--end-of-options", ref]);
     if (remoteObject === ours) return "up-to-date";
     const output = this.mask(`${result.stdout.trim()}\n${result.stderr.trim()}`.trim());
     throw new TagExistsError(name, pushError.command, output, result.code);
@@ -1186,25 +1211,14 @@ export class Git {
    * Create the local tag `name` at `sha` and push it ({@link pushTag}: `created`, or
    * `up-to-date` when the remote already has it at this commit; {@link TagExistsError} when it
    * has it elsewhere). A failed push removes the local tag again, so it never lingers; when
-   * that fails too, a {@link TagCleanupError} carries both errors. When git can't write to the
-   * checkout's `.git` (another user owns it), the commit is pushed to the tag without a local
-   * tag; {@link tags} and {@link tagSha} then include it.
+   * that fails too, a {@link TagCleanupError} carries both errors.
    */
   async createAndPushTag(
     name: string,
     sha: string,
     options: PushTagOptions = {},
   ): Promise<PushResult> {
-    try {
-      await this.createTag(name, sha);
-    } catch (error) {
-      if (!(error instanceof GitError) || error.reason !== "local-write") throw error;
-      assertRefName("commit", sha);
-      const result = await this.#pushTag(name, sha, options);
-      this.#remoteTags ??= new Map();
-      this.#remoteTags.set(name, sha);
-      return result;
-    }
+    await this.createTag(name, sha);
     try {
       return await this.pushTag(name, options);
     } catch (error) {

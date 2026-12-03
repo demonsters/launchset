@@ -79,7 +79,7 @@ export async function ensureTag(
   choice: TagPushChoice = {},
 ): Promise<TagResult> {
   const { git } = context;
-  const existing = await git.tagSha(name);
+  const existing = await git.tryRevParse(`refs/tags/${name}`);
   if (existing !== undefined && existing !== sha) throw tagConflict(name, existing, sha);
   if (!(await git.hasRemote())) {
     if (existing !== undefined) return "exists";

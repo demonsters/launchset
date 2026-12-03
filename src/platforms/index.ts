@@ -9,7 +9,7 @@
  *   target, from the plan. Never committed.
  */
 
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { expandFilePattern, resolveSourcePaths, type SourceFile } from "../config/load.ts";
 import { assertBuildNumberFits } from "../core/build-number.ts";
@@ -24,6 +24,7 @@ import { releaseVerifyTag } from "../core/docker-tags.ts";
 import { LaunchsetError } from "../core/errors.ts";
 import type { Plan, TargetPlan } from "../core/types.ts";
 import { marketingVersion } from "../core/versions.ts";
+import { writeOrReplace } from "../core/write-file.ts";
 import { expoAndroid, expoIos } from "./expo.ts";
 import { gradle } from "./gradle.ts";
 import { gradleProperties } from "./gradle-properties.ts";
@@ -399,9 +400,12 @@ export async function stampForBuild(
   return apply(work);
 }
 
-/** Write changes to disk. */
+/**
+ * Write changes to disk. A file the user can't write in place (a checkout another user owns)
+ * is replaced, as long as its folder is writable ({@link writeOrReplace}).
+ */
 export async function writeChanges(changes: FileChange[]): Promise<void> {
-  for (const change of changes) await writeFile(change.absolute, change.after);
+  for (const change of changes) await writeOrReplace(change.absolute, change.after);
 }
 
 /** A committed marketing version that differs from the root version (spec 6.7). */

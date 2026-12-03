@@ -1,4 +1,4 @@
-import { chmodSync, realpathSync } from "node:fs";
+import { chmodSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { exitCodeFor, reportError, UsageError } from "../../src/cli/errors.ts";
@@ -8,7 +8,7 @@ import { GitHubError } from "../../src/forge/github/errors.ts";
 import { GitError } from "../../src/git/index.ts";
 import { VerifyError } from "../../src/verify/types.ts";
 import { cloneRepo, setWritable } from "../git/helpers.ts";
-import { cli, fixtureRepo } from "./helpers.ts";
+import { cli, fixtureRepo, xcconfig } from "./helpers.ts";
 
 function report(error: unknown, env: CliIo["env"] = {}): string {
   let stderr = "";
@@ -219,20 +219,39 @@ describe("file system errors in CI", () => {
   // Root can write anything: this needs a non-root user (a CI job whose image runs as another
   // user than the one that owns the checkout).
   it.skipIf(process.getuid?.() === 0)(
-    "stamp names a build file it can't write and says why",
+    "stamp replaces a build file it can't write in place, and names one it can't replace",
     async () => {
       const f = fixtureRepo();
       const plan = (await cli(["plan", "--target", "ios"], { cwd: f.dir })).stdout;
       const file = join(f.dir, "ios/Version.xcconfig");
+      // A file another user owns (here: read-only) in a folder the job can write.
       chmodSync(file, 0o444);
-      const r = await cli(["stamp", "--target", "ios", "--plan", plan], {
+      const ok = await cli(["stamp", "--target", "ios", "--plan", plan], {
         cwd: f.dir,
         env: { NO_COLOR: "1" },
       });
-      expect(r.code).toBe(1);
-      expect(r.stderr).toContain("EACCES: permission denied");
-      expect(r.stderr).toContain(`hint: The user running launchset can't access ${file}`);
-      expect(r.stderr).not.toContain("looks like a bug");
+      expect(ok.stderr).toBe("");
+      expect(ok.code).toBe(0);
+      expect(readFileSync(file, "utf8")).toMatch(/CURRENT_PROJECT_VERSION = \d+/);
+      expect(readFileSync(file, "utf8")).not.toBe(xcconfig("1.4.0"));
+      expect(readdirSync(join(f.dir, "ios"))).toEqual(["Version.xcconfig"]);
+
+      // Neither the file nor its folder is writable: the error names the file.
+      f.repo.git("checkout", "--", "ios/Version.xcconfig");
+      chmodSync(file, 0o444);
+      chmodSync(join(f.dir, "ios"), 0o555);
+      try {
+        const r = await cli(["stamp", "--target", "ios", "--plan", plan], {
+          cwd: f.dir,
+          env: { NO_COLOR: "1" },
+        });
+        expect(r.code).toBe(1);
+        expect(r.stderr).toContain("EACCES: permission denied");
+        expect(r.stderr).toContain(`hint: The user running launchset can't access ${file}`);
+        expect(r.stderr).not.toContain("looks like a bug");
+      } finally {
+        chmodSync(join(f.dir, "ios"), 0o755);
+      }
     },
   );
 });
@@ -287,11 +306,41 @@ describe("a checkout whose .git the job's user can't write", () => {
         const docker = await cli(["mark", "--target", "docker-api", "--version", "1.4.0"], opts);
         expect(docker.code).toBe(0);
         expect(docker.stdout).toContain("launchset/docker-api@1.4.0 already exists");
+
+        // Commands that use a tag in a git range: v1.4.0 is only on the remote.
+        const status = await cli(["status"], opts);
+        expect(status.stderr).not.toContain("error:");
+        expect(status.code).toBe(0);
+        expect(status.stdout).toContain("Last release:  v1.4.0");
       } finally {
         setWritable(gitDir, true);
       }
       // Nothing was written to the checkout's .git.
       expect(f.repo.git("tag", "--list", "launchset/*")).toBe("");
+    },
+  );
+
+  it.skipIf(process.getuid?.() === 0)(
+    "a tag that points to a blob is no release, as with a writable .git",
+    async () => {
+      const f = fixtureRepo();
+      const other = cloneRepo(f.remote);
+      const blob = other.git("hash-object", "-w", "README.md");
+      other.git("tag", "v9.0.0", blob);
+      other.git("push", "--quiet", "origin", "v9.0.0");
+      const gitDir = join(f.dir, ".git");
+      setWritable(gitDir, false);
+      try {
+        const r = await cli(["mark", "--target", "web", "--version", "9.0.0"], {
+          cwd: f.dir,
+          env: { NO_COLOR: "1" },
+        });
+        expect(r.code).toBe(1);
+        expect(r.stderr).toContain("9.0.0 isn't released");
+      } finally {
+        setWritable(gitDir, true);
+      }
+      expect(f.repo.git("ls-remote", "--tags", "origin", "launchset/web@9.0.0")).toBe("");
     },
   );
 });

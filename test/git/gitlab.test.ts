@@ -139,6 +139,8 @@ describe("push failure hints", () => {
       "error: cannot open '.git/FETCH_HEAD': Permission denied",
       "fatal: cannot lock ref 'refs/tags/v1': unable to create directory for .git/refs/tags/v1",
       "fatal: Unable to create '/r/.git/index.lock': Read-only file system",
+      // A tag name with "publickey" in it is still a local lock.
+      "fatal: cannot lock ref 'refs/tags/launchset/publickey@1.0.0': unable to create directory for .git/refs/tags/launchset/publickey@1.0.0",
     ]) {
       expect(isLocalWriteFailure(local)).toBe(true);
     }
@@ -149,6 +151,9 @@ describe("push failure hints", () => {
       "git@gitlab.com: Permission denied (publickey).\nfatal: Could not read from remote repository.",
       "remote: Permission denied: '/x' is not yours",
       "fatal: cannot lock ref 'refs/tags/v1': reference already exists",
+      // ssh's own folder, a network refusal: not the checkout.
+      "Could not create directory '/nonexistent/.ssh' (Permission denied).\nremote: GitLab: You are not allowed to create protected tag",
+      "fatal: unable to access 'https://gitlab.com/a/b.git/': Failed to connect to gitlab.com port 443: Permission denied",
     ]) {
       expect(isLocalWriteFailure(remote)).toBe(false);
     }
