@@ -110,6 +110,84 @@ describe("stamp, mark and finalize", () => {
     expect(github.releases).toEqual([]);
   });
 
+  it("doesn't count a marker on another commit: no release tag, and a retry builds nothing", async () => {
+    const project = setupProject();
+    const sha = releaseCommit(project, "1.5.0", SECTION_150);
+    const github = new FakeGitHub(project.remote);
+    const plan = await publishPlan(project);
+    await markAll(project, plan, ["docker-api", "android"]);
+    // An earlier, abandoned attempt (or a tag made by hand) marked web on another commit.
+    project.repo.git("tag", "launchset/web@1.5.0", `${sha}^`);
+    project.repo.git("push", "--quiet", "origin", "launchset/web@1.5.0");
+    const other = project.remoteTags().get("launchset/web@1.5.0") ?? "";
+
+    const result = await finalize(await contextFor(project.repo), { plan });
+    expect(result.ok).toBe(false);
+    expect(result.data.result.status).toBe("incomplete");
+    expect(result.data.result.conflicts).toEqual([
+      { target: "web", tag: "launchset/web@1.5.0", sha: other },
+    ]);
+    expect(result.lines[0]).toBe(
+      "v1.5.0: incomplete (marker on another commit: launchset/web@1.5.0)",
+    );
+    expect(result.summary).toContain("not to the release commit");
+    expect(project.remoteTags().has("v1.5.0")).toBe(false);
+    expect(github.releases).toEqual([]);
+
+    // A retry keeps the real release commit and refuses: web's marker conflicts, nothing is
+    // built.
+    await expect(
+      release(
+        await contextFor(project.repo, {
+          event: { name: "workflow_dispatch", payload: { inputs: {} } },
+        }),
+      ),
+    ).rejects.toMatchObject({ code: "marker-conflict" });
+  });
+
+  it("never takes a stray marker's commit for the release commit", async () => {
+    const project = setupProject();
+    const sha = releaseCommit(project, "1.5.0", SECTION_150);
+    new FakeGitHub(project.remote);
+    // A marker on the commit before the version bump, before anything was built.
+    project.repo.git("tag", "launchset/web@1.5.0", `${sha}^`);
+    project.repo.git("push", "--quiet", "origin", "launchset/web@1.5.0");
+    const dispatch = { event: { name: "workflow_dispatch", payload: { inputs: {} } } } as const;
+    for (const options of [{}, dispatch]) {
+      const run = release(await contextFor(project.repo, options)).catch((e: unknown) => e);
+      const result = await run;
+      if (result instanceof Error) {
+        expect(result).toMatchObject({ code: "marker-conflict" });
+        expect(result.message).toContain("launchset/web@1.5.0");
+      } else {
+        const plan = JSON.parse((result as { outputs: { plan?: string } }).outputs.plan ?? "{}");
+        expect(plan.releaseSha ?? sha).toBe(sha);
+      }
+    }
+    expect(project.remoteTags().has("v1.5.0")).toBe(false);
+  });
+
+  it("blames the stray marker, not the ones on the release commit, whatever their order", async () => {
+    const project = setupProject();
+    const sha = releaseCommit(project, "1.5.0", SECTION_150);
+    new FakeGitHub(project.remote);
+    const plan = await publishPlan(project);
+    await markAll(project, plan, ["docker-api", "web"]);
+    // `launchset/android@…` sorts before the others.
+    project.repo.git("tag", "launchset/android@1.5.0", `${sha}^`);
+    project.repo.git("push", "--quiet", "origin", "launchset/android@1.5.0");
+    const error = await release(
+      await contextFor(project.repo, {
+        event: { name: "workflow_dispatch", payload: { inputs: {} } },
+      }),
+    ).catch((e: unknown) => e);
+    expect(error).toMatchObject({ code: "marker-conflict" });
+    const text = `${(error as Error).message}\n${(error as { hint?: string }).hint ?? ""}`;
+    expect(text).toContain("launchset/android@1.5.0");
+    expect(text).not.toContain(":refs/tags/launchset/web@1.5.0");
+    expect(text).not.toContain(":refs/tags/launchset/docker-api@1.5.0");
+  });
+
   it("refuses to mark with a plan that isn't a release plan, and a conflicting marker", async () => {
     const project = setupProject();
     const sha = releaseCommit(project, "1.5.0", SECTION_150);

@@ -30,7 +30,12 @@ const REFERENCE_TAG = {
 /** The custom tags of GitLab CI YAML (`!reference`), for parsing it with `yaml` directly. */
 export const GITLAB_CUSTOM_TAGS = [REFERENCE_TAG];
 
-const GITLAB_YAML: ParseOptions & SchemaOptions = { strict: true, customTags: GITLAB_CUSTOM_TAGS };
+// `merge`: GitLab resolves `<<: *anchor` merge keys (YAML 1.1), which the core schema doesn't.
+const GITLAB_YAML: ParseOptions & SchemaOptions = {
+  strict: true,
+  customTags: GITLAB_CUSTOM_TAGS,
+  merge: true,
+};
 
 /** Parse GitLab CI YAML; `!reference` sequences become {@link GitLabReference}s. Throws on errors. */
 export function parseGitLabYaml(text: string): unknown {

@@ -1,4 +1,16 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: the tests compare shell ${VAR:-} expansions
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Plan } from "../../src/core/types.ts";
 import { packageVersion } from "../../src/init/package-files.ts";
@@ -7,7 +19,9 @@ import {
   checkTargetsFile,
   checkTemplateFile,
   inspectTargetJobs,
+  psCheckout,
   renderChildPipeline,
+  shCheckout,
 } from "../../src/templates/gitlab-child.ts";
 import {
   GitLabReference,
@@ -15,6 +29,7 @@ import {
   POWERSHELL_INSTALL_LINES,
   parseGitLabYaml,
 } from "../../src/templates/gitlab-yaml.ts";
+import { setWritable } from "../git/helpers.ts";
 
 interface Job {
   extends?: string;
@@ -297,22 +312,23 @@ describe("renderChildPipeline", () => {
   });
 
   it("release-sha differs from the pipeline's commit: check it out, with full history", () => {
-    const { text, doc } = render({ currentSha: OTHER });
+    const { doc } = render({ currentSha: OTHER });
     for (const name of ["build-api", "build-web"]) {
       const built = job(doc, name);
       expect(built.variables?.GIT_DEPTH).toBe("0");
       const lines = built.script?.filter((l) => typeof l === "string") ?? [];
-      const checkout = lines.indexOf(`git checkout --quiet --detach ${SHA}`);
+      const checkout = lines.indexOf(shCheckout(SHA));
       expect(checkout).toBeGreaterThan(0);
       expect(checkout).toBeLessThan(
         lines.indexOf(`launchset stamp --target ${name.slice(6)} --plan @plan.json --ci`),
       );
+      // Without knowing the user's before_script, the job keeps the one it inherits.
+      expect(built.before_script).toBeUndefined();
     }
     expect(job(doc, "launchset-finalize").script).toEqual([
-      `git checkout --quiet --detach ${SHA}`,
+      shCheckout(SHA),
       "launchset finalize --plan @plan.json --ci",
     ]);
-    expect(text.match(/git checkout/g)).toHaveLength(3);
   });
 
   it("rejects a release-sha that isn't a commit", () => {
@@ -346,6 +362,260 @@ describe("renderChildPipeline", () => {
     expect(doc.include).toEqual([{ local: "ci/targets.yml" }]);
     expect(job(doc, "build-web").variables?.LAUNCHSET_CLI).toBe("./launchset.tgz");
     expect(job(doc, ".launchset_cli").variables?.LAUNCHSET_CLI).toBe("./launchset.tgz");
+  });
+});
+
+describe("renderChildPipeline: checking out the plan's commit before before_script", () => {
+  const checkoutRun = (
+    targets: ChildPipelineInput["targets"],
+    extra: Partial<ChildPipelineInput> = {},
+  ) => render({ currentSha: OTHER, plan: plan({ matrix: ["web"] }), targets, ...extra }).doc;
+
+  it("checks out first, then the user's before_script from the job (or a template it extends)", () => {
+    const web = job(checkoutRun({ web: { beforeScript: { kind: "job" } } }), "build-web");
+    expect(web.before_script).toEqual([
+      'cd "$CI_PROJECT_DIR"',
+      shCheckout(SHA, { ifGit: true }),
+      new GitLabReference([".launchset-web", "before_script"]),
+    ]);
+    // The image may only get git from that before_script: script checks out again (a no-op when
+    // HEAD is there already).
+    expect(strings(web)).toContain(shCheckout(SHA));
+  });
+
+  it("inlines default: before_script, and has only the checkout when there is none", () => {
+    const fromDefault = job(
+      checkoutRun({
+        web: {
+          beforeScript: {
+            kind: "default",
+            items: ["- npm ci", "- !reference [.setup, before_script]"],
+          },
+        },
+      }),
+      "build-web",
+    );
+    expect(fromDefault.before_script).toEqual([
+      'cd "$CI_PROJECT_DIR"',
+      shCheckout(SHA, { ifGit: true }),
+      "npm ci",
+      new GitLabReference([".setup", "before_script"]),
+    ]);
+    const none = job(checkoutRun({ web: { beforeScript: { kind: "none" } } }), "build-web");
+    expect(none.before_script).toEqual(['cd "$CI_PROJECT_DIR"', shCheckout(SHA, { ifGit: true })]);
+  });
+
+  it("keeps the inherited before_script when its source is unknown, and when there's no checkout", () => {
+    const unknown = checkoutRun({ web: { beforeScript: { kind: "unknown", why: "x" } } });
+    expect(job(unknown, "build-web").before_script).toBeUndefined();
+    const same = render({
+      plan: plan({ matrix: ["web"] }),
+      targets: { web: { beforeScript: { kind: "job" } } },
+    });
+    expect(job(same.doc, "build-web").before_script).toBeUndefined();
+    expect(same.text).not.toContain("git checkout");
+  });
+
+  it("previews and PowerShell targets get it too", () => {
+    const preview = checkoutRun(
+      { web: { beforeScript: { kind: "job" } } },
+      { kind: "preview", plan: plan({ mode: "preview", channel: "preview", matrix: ["web"] }) },
+    );
+    expect(job(preview, "preview-web").before_script?.[1]).toBe(shCheckout(SHA, { ifGit: true }));
+    const windows = job(
+      checkoutRun({ web: { shell: "powershell", beforeScript: { kind: "none" } } }),
+      "build-web",
+    );
+    expect(windows.before_script).toEqual([
+      "Set-Location -LiteralPath $env:CI_PROJECT_DIR",
+      psCheckout(SHA, { ifGit: true }),
+    ]);
+    expect(strings(windows)).toContain(psCheckout(SHA));
+  });
+});
+
+describe("the checkout line (sh)", () => {
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+
+  /** A clone at commit B; A (the plan's commit) changes, removes and keeps files. */
+  function clone() {
+    const root = mkdtempSync(join(tmpdir(), "launchset-checkout-"));
+    const dir = join(root, "proj");
+    mkdirSync(join(dir, "android", "app"), { recursive: true });
+    const commit = (message: string) => {
+      git(dir, "add", "-A");
+      git(dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", message);
+      return git(dir, "rev-parse", "HEAD");
+    };
+    git(dir, "init", "--quiet");
+    writeFileSync(join(dir, "android", "app", "build.gradle"), "versionName 1\n");
+    writeFileSync(join(dir, "old.txt"), "old\n");
+    const a = commit("A");
+    writeFileSync(join(dir, "android", "app", "build.gradle"), "versionName 2\n");
+    rmSync(join(dir, "old.txt"));
+    writeFileSync(join(dir, "new.txt"), "new\n");
+    const b = commit("B");
+    git(dir, "checkout", "--quiet", "--detach", b);
+    // An artifact of the plan job, untracked.
+    writeFileSync(join(dir, "plan.json"), "{}\n");
+    return { root, dir, a, b };
+  }
+
+  /** Run `line` under `set -e` like a GitLab job, then print what later lines see. */
+  function run(dir: string, line: string, shell: readonly string[] = ["/bin/sh"]) {
+    const after = [
+      'echo "HEAD $(git rev-parse HEAD)"',
+      'echo "GIT_DIR ${GIT_DIR:-}"',
+      'echo "status $(git status --porcelain | tr "\\n" " ")"',
+    ].join("; ");
+    const [command = "/bin/sh", ...args] = shell;
+    return spawnSync(command, [...args, "-ec", `${line}\n${after}`], {
+      cwd: dir,
+      encoding: "utf8",
+      env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" },
+    });
+  }
+
+  const canLock = process.platform !== "win32" && process.getuid?.() !== 0;
+  const shells = [["/bin/sh"], ["dash"], ["busybox", "sh"]].filter(
+    ([command = "", ...args]) => spawnSync(command, [...args, "-c", "true"]).status === 0,
+  );
+
+  it.skipIf(!canLock)(
+    "checks out the plan's commit when .git isn't writable, without writing to it",
+    () => {
+      for (const shell of shells) {
+        const name = shell.join(" ");
+        const { root, dir, a, b } = clone();
+        try {
+          setWritable(join(dir, ".git"), false);
+          // The job's own line, from the generated child pipeline.
+          const web = job(
+            render({ currentSha: b, plan: plan({ releaseSha: a, matrix: ["web"] }) }).doc,
+            "build-web",
+          );
+          const line = strings(web).find((l) => l.includes("git checkout")) as string;
+          // Without the fallback, git can't even take the index lock.
+          expect(run(dir, `git checkout --quiet --detach ${a}`).status).not.toBe(0);
+          const r = run(dir, line, shell);
+          expect(r.stderr, name).toBe("");
+          expect(r.status, name).toBe(0);
+          expect(r.stdout, name).toContain("can't write .git");
+          expect(r.stdout, name).toContain(`HEAD ${a}`);
+          expect(r.stdout, name).toMatch(/GIT_DIR \S+/);
+          // Only the untracked plan.json: the work tree is exactly A.
+          expect(r.stdout, name).toContain("status ?? plan.json \n");
+          expect(readFileSync(join(dir, "android", "app", "build.gradle"), "utf8")).toBe(
+            "versionName 1\n",
+          );
+          expect(existsSync(join(dir, "old.txt"))).toBe(true);
+          expect(existsSync(join(dir, "new.txt"))).toBe(false);
+          // The clone's .git is untouched.
+          expect(readFileSync(join(dir, ".git", "HEAD"), "utf8").trim()).toBe(b);
+        } finally {
+          setWritable(join(dir, ".git"), true);
+          rmSync(root, { recursive: true, force: true });
+        }
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "uses a plain checkout when .git is writable, and does nothing at the commit",
+    () => {
+      const { root, dir, a } = clone();
+      try {
+        const moved = run(dir, shCheckout(a));
+        expect(moved.status).toBe(0);
+        expect(moved.stdout).toContain(`HEAD ${a}`);
+        expect(moved.stdout).toContain("GIT_DIR \n");
+        expect(moved.stdout).not.toContain("can't write .git");
+        const again = run(dir, shCheckout(a));
+        expect(again.status).toBe(0);
+        expect(again.stdout).toContain(`HEAD ${a}`);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(!canLock)("stops at a local change the checkout would overwrite", () => {
+    const { root, dir, a } = clone();
+    try {
+      writeFileSync(join(dir, "android", "app", "build.gradle"), "edited\n");
+      setWritable(join(dir, ".git"), false);
+      const r = run(dir, shCheckout(a));
+      expect(r.status).not.toBe(0);
+      expect(readFileSync(join(dir, "android", "app", "build.gradle"), "utf8")).toBe("edited\n");
+    } finally {
+      setWritable(join(dir, ".git"), true);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "stops at any other failed checkout with its message, such as a post-checkout hook",
+    () => {
+      const { root, dir, a } = clone();
+      try {
+        writeFileSync(
+          join(dir, ".git", "hooks", "post-checkout"),
+          "#!/bin/sh\necho hook failed >&2\nexit 17\n",
+        );
+        chmodSync(join(dir, ".git", "hooks", "post-checkout"), 0o755);
+        const r = run(dir, shCheckout(a));
+        expect(r.status).not.toBe(0);
+        expect(r.stderr).toContain("hook failed");
+        expect(r.stdout).not.toContain("can't write .git");
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "before_script's line waits while git doesn't trust the checkout yet (safe.directory)",
+    () => {
+      const { root, dir, a, b } = clone();
+      try {
+        const r = spawnSync("/bin/sh", ["-ec", shCheckout(a, { ifGit: true })], {
+          cwd: dir,
+          encoding: "utf8",
+          // git's own switch for a checkout another user owns; no system or global config,
+          // which may trust every folder (`safe.directory=*`, as on CI runners).
+          env: {
+            PATH: process.env.PATH ?? "",
+            GIT_TEST_ASSUME_DIFFERENT_OWNER: "1",
+            GIT_CONFIG_NOSYSTEM: "1",
+            GIT_CONFIG_GLOBAL: "/dev/null",
+          },
+        });
+        expect(r.stderr).toBe("");
+        expect(r.status).toBe(0);
+        expect(git(dir, "rev-parse", "HEAD")).toBe(b);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")("before_script's line skips an image without git", () => {
+    const { root, dir, a, b } = clone();
+    try {
+      const empty = mkdtempSync(join(tmpdir(), "launchset-nogit-"));
+      // Only the shell's own builtins and a PATH without git.
+      const r = spawnSync("/bin/sh", ["-ec", shCheckout(a, { ifGit: true })], {
+        cwd: dir,
+        encoding: "utf8",
+        env: { PATH: empty },
+      });
+      rmSync(empty, { recursive: true, force: true });
+      expect(r.status).toBe(0);
+      expect(git(dir, "rev-parse", "HEAD")).toBe(b);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 
@@ -414,7 +684,7 @@ describe("renderChildPipeline: PowerShell targets (gitlab.shell)", () => {
     expect(strings(windows)).toEqual([
       "Set-Location -LiteralPath $env:CI_PROJECT_DIR",
       ...POWERSHELL_INSTALL_LINES,
-      `git checkout --quiet --detach ${SHA}; ${check}`,
+      psCheckout(SHA),
       `launchset stamp --target windows --plan '@plan.json' --ci; ${check}`,
       ". ./launchset.ps1",
       `launchset verify --target windows --plan '@plan.json' --ci; ${check}`,
@@ -615,6 +885,62 @@ describe("inspectTargetJobs", () => {
     expect(checkTemplateFile("t.yml", templates)).toHaveProperty(".windows");
   });
 
+  it("finds where each target's before_script comes from", () => {
+    const sources = (targetsText: string, includeText = "") =>
+      inspectTargetJobs({
+        targetsText,
+        includes: includeText ? [{ path: "t.yml", text: includeText }] : [],
+        matrix: ["web"],
+        kind: "release",
+      }).beforeScripts.get("web");
+    expect(sources(".launchset-web:\n  before_script: [npm ci]\n  script: [b]\n")).toEqual({
+      kind: "job",
+    });
+    expect(
+      sources(
+        ".launchset-web:\n  extends: .node\n  script: [b]\n",
+        ".node:\n  before_script: [npm ci]\n",
+      ),
+    ).toEqual({ kind: "job" });
+    expect(sources(".launchset-web:\n  script: [b]\n")).toEqual({ kind: "none" });
+    // The same job in two files: GitLab merges their keys.
+    expect(
+      sources(".launchset-web:\n  script: [b]\n", ".launchset-web:\n  before_script: [npm ci]\n"),
+    ).toEqual({ kind: "job" });
+    // A YAML merge key.
+    expect(
+      sources(
+        ".base: &base\n  before_script: [npm ci]\n.launchset-web:\n  <<: *base\n  script: [b]\n",
+      ),
+    ).toEqual({ kind: "job" });
+    expect(
+      sources(
+        ".launchset-web:\n  script: [b]\n",
+        "default:\n  before_script:\n    - npm ci\n    - [echo a, echo b]\n    - !reference [.setup, script]\n",
+      ),
+    ).toEqual({
+      kind: "default",
+      items: ["- npm ci", "- echo a", "- echo b", "- !reference [.setup, script]"],
+    });
+    // The targets file's default wins over an included file's, like GitLab merges them.
+    expect(
+      sources(
+        "default:\n  before_script: yarn\n.launchset-web:\n  script: [b]\n",
+        "default:\n  before_script: [npm ci]\n",
+      ),
+    ).toEqual({ kind: "default", items: ["- yarn"] });
+    expect(sources("include: [{ local: x.yml }]\n.launchset-web:\n  script: [b]\n")).toMatchObject({
+      kind: "unknown",
+      why: expect.stringContaining("has an include"),
+    });
+    expect(
+      sources(
+        ".launchset-web:\n  inherit: { default: false }\n  script: [b]\n",
+        "default:\n  before_script: [npm ci]\n",
+      ),
+    ).toMatchObject({ kind: "unknown", why: expect.stringContaining("sets inherit") });
+  });
+
   it("checks nothing when nothing is built", () => {
     expect(
       inspectTargetJobs({
@@ -623,6 +949,6 @@ describe("inspectTargetJobs", () => {
         matrix: [],
         kind: "release",
       }),
-    ).toEqual({ warnings: [], notInterruptible: new Set() });
+    ).toEqual({ warnings: [], notInterruptible: new Set(), beforeScripts: new Map() });
   });
 });

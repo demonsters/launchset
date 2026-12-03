@@ -15,10 +15,12 @@ import {
   buildTargetPlans,
   type CommitInfo,
   code,
+  describeMarkerConflicts,
   firstLine,
   highestVersion,
   isoTime,
   joinWords,
+  markerConflictHint,
   normalizeVersionInput,
   planBuildNumber,
   plural,
@@ -27,15 +29,16 @@ import {
   unknownTarget,
 } from "./plan-common.ts";
 import {
+  autoTargets,
+  autoTargetsAt,
   hasMarker,
   highestMarkerVersion,
   isReleased,
   lastReleaseTag,
   latestRelease,
-  missingAutoTargets,
   releaseTag,
+  taggedVersionSha,
   takenVersions,
-  versionTagShas,
 } from "./tags.ts";
 import type { Changeset, Plan, RunInfo } from "./types.ts";
 import {
@@ -343,7 +346,7 @@ export function planRelease(input: ReleaseInput): ReleaseDecision {
         { hint: forgeHints(input.host).fullHistoryRetry },
       );
     }
-    const missing = missingAutoTargets(index, config, version);
+    const { missing } = autoTargetsAt(input.tags, config, version, input.releaseCommit);
     return planPublish(input, maintenance, input.releaseCommit, [
       `Retrying the release of ${version} from its release commit ${input.releaseCommit.slice(0, 7)}${missing.length > 0 ? `: building ${joinWords(missing.map(code))}` : ""}.`,
       ...pendingNote(),
@@ -363,11 +366,19 @@ export function planRelease(input: ReleaseInput): ReleaseDecision {
     );
     currentReleaseCommit = input.tags.shas.get(partial) ?? input.releaseCommit;
   } else if (!released && event.kind === "push") {
-    const missing = missingAutoTargets(index, config, version);
+    currentReleaseCommit = input.releaseCommit ?? markerCommit(input, version);
+    // Seen from the release commit (without one there are no markers): a marker on another
+    // commit doesn't count as shipped.
+    const at = autoTargetsAt(input.tags, config, version, currentReleaseCommit ?? "");
+    const missing = autoTargets(config).filter((t) => !at.shipped.includes(t));
     warnings.push(
       `${version} is not released (missing ${joinWords(missing.map(code))}); pushes don't retry it: re-run the failed jobs, or start the release workflow by hand (workflow_dispatch without inputs). A newer release supersedes it.`,
     );
-    currentReleaseCommit = input.releaseCommit ?? markerCommit(input, version);
+    if (currentReleaseCommit !== undefined && at.conflicts.length > 0) {
+      warnings.push(
+        `${describeMarkerConflicts(at.conflicts, version, currentReleaseCommit)} ${markerConflictHint(at.conflicts, version)}`,
+      );
+    }
     // Without the release commit the list would include the release itself.
     if (currentReleaseCommit === undefined) commitsUsable = false;
   } else if (released && event.kind === "dispatch") {
@@ -455,7 +466,17 @@ function planPublish(
   const { config } = input;
   const index = input.tags.index;
   const version = input.version;
-  const matrix = missingAutoTargets(index, config, version);
+  // Only markers on the release commit count (spec 2, 9.3). A target whose marker points to
+  // another commit can't be marked on this one (launchset never moves tags): building and
+  // uploading it would end in a tag conflict, so nothing is built until that's resolved.
+  const { missing: matrix, conflicts } = autoTargetsAt(input.tags, config, version, releaseSha);
+  if (conflicts.length > 0) {
+    throw new LaunchsetError(
+      "marker-conflict",
+      `can't publish ${version}: ${describeMarkerConflicts(conflicts, version, releaseSha)}`,
+      { hint: markerConflictHint(conflicts, version) },
+    );
+  }
   // A version below the latest release (e.g. after a revert) must not move `latest`,
   // `{major}` or npm `latest` (spec 6.1, 10); finalize doesn't mark it latest either.
   const latest = latestRelease(index);
@@ -487,7 +508,7 @@ function planPublish(
 
 /** Commit of a marker tag of `version` (markers sit on the release commit). */
 function markerCommit(input: ReleaseInput, version: string): string | undefined {
-  return versionTagShas(input.tags, version, { partial: false })[0];
+  return taggedVersionSha(input.tags, version, { partial: false });
 }
 
 /** Commits newer than `sha` (the list is newest first); all of them when `sha` isn't in it. */

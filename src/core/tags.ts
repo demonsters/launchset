@@ -211,6 +211,30 @@ export function versionTagShas(
   });
 }
 
+/**
+ * The release commit the tags of `version` show: its partial tag's commit (launchset makes it
+ * on the release commit), else the commit most of its markers point to (the first of a tie, in
+ * tag order). A stray marker on another commit (made by hand, or left from an abandoned
+ * attempt) doesn't outvote the ones launchset made.
+ */
+export function taggedVersionSha(
+  tags: { index: TagIndex; shas: ReadonlyMap<string, string> },
+  version: string,
+  options: { partial: boolean },
+): string | undefined {
+  const partial = options.partial ? tags.index.partials.get(version) : undefined;
+  const partialSha = partial === undefined ? undefined : tags.shas.get(partial);
+  if (partialSha !== undefined) return partialSha;
+  return byVotes(versionTagShas(tags, version, { partial: false }))[0];
+}
+
+/** Distinct commits, the most frequent first (the first seen of a tie). */
+export function byVotes(shas: readonly string[]): string[] {
+  const counts = new Map<string, number>();
+  for (const sha of shas) counts.set(sha, (counts.get(sha) ?? 0) + 1);
+  return [...counts.keys()].sort((a, b) => (counts.get(b) ?? 0) - (counts.get(a) ?? 0));
+}
+
 /** Released versions, newest first. */
 export function releasedVersions(index: TagIndex): string[] {
   return [...index.releases.keys()].sort(semver.rcompare);
@@ -289,14 +313,65 @@ export function autoTargets(config: TargetsConfig): string[] {
     .map(([name]) => name);
 }
 
-/** Auto targets without a marker for `version`, in config order. */
-export function missingAutoTargets(
-  index: TagIndex,
+/** A marker of a version that points to another commit than the version's release commit. */
+export interface MarkerConflict {
+  target: string;
+  /** The marker tag, e.g. `launchset/web@1.5.0`. */
+  tag: string;
+  /** The commit it points to (`""` when unknown). */
+  sha: string;
+}
+
+/** The auto targets of a version, seen from one release commit. */
+export interface AutoTargetsAt {
+  /** Auto targets with a marker on the release commit, in config order. */
+  shipped: string[];
+  /** Auto targets without any marker for the version, in config order. */
+  missing: string[];
+  /**
+   * Auto targets whose marker points to another commit, in config order: they shipped the
+   * version from that commit, not from this one, so they don't count as shipped here.
+   */
+  conflicts: MarkerConflict[];
+}
+
+/**
+ * The auto targets of `version` at its release commit `sha` (spec 2, 9.3): a marker records
+ * that one target shipped one version **from one commit**, so only a marker on `sha` counts.
+ * A marker on another commit (an abandoned attempt, a tag made by hand) is a conflict:
+ * launchset never moves tags, so it can't be marked again on `sha`.
+ */
+export function autoTargetsAt(
+  tags: { index: TagIndex; shas: ReadonlyMap<string, string> },
   config: TargetsConfig,
   version: string,
-): string[] {
-  const marked = markersFor(index, version);
-  return autoTargets(config).filter((name) => !marked.has(name));
+  sha: string,
+): AutoTargetsAt {
+  const result: AutoTargetsAt = { shipped: [], missing: [], conflicts: [] };
+  for (const target of autoTargets(config)) {
+    const state = markerAt(tags, target, version, sha);
+    if (state === "shipped") result.shipped.push(target);
+    else if (state === "missing") result.missing.push(target);
+    else result.conflicts.push(state);
+  }
+  return result;
+}
+
+/**
+ * The marker of `target` for `version`, seen from the release commit `sha`: `shipped` when it
+ * points to `sha`, `missing` when there is none, else the conflict (see `autoTargetsAt`).
+ */
+export function markerAt(
+  tags: { index: TagIndex; shas: ReadonlyMap<string, string> },
+  target: string,
+  version: string,
+  sha: string,
+): "shipped" | "missing" | MarkerConflict {
+  const own = tags.index.markerTags.filter((m) => m.target === target && m.version === version);
+  const first = own[0];
+  if (first === undefined) return "missing";
+  if (own.some((m) => tags.shas.get(m.tag) === sha)) return "shipped";
+  return { target, tag: first.tag, sha: tags.shas.get(first.tag) ?? "" };
 }
 
 /**

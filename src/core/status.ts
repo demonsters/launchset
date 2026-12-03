@@ -25,7 +25,14 @@ import {
   validChangesets,
 } from "./plan-common.ts";
 import { commitsWithoutChangesetWarning } from "./release.ts";
-import { autoTargets, hasMarker, releaseTag, takenVersions, unfinishedReleases } from "./tags.ts";
+import {
+  autoTargetsAt,
+  type MarkerConflict,
+  releaseTag,
+  taggedVersionSha,
+  takenVersions,
+  unfinishedReleases,
+} from "./tags.ts";
 import type { Bump } from "./types.ts";
 import { parseMaintenanceBranch, releaseBump, releaseVersion } from "./versions.ts";
 
@@ -45,6 +52,11 @@ export interface StatusInput {
   commitsSinceRelease: readonly CommitInfo[];
   /** Bot PRs without changeset, when known (needs a token). */
   botPrs?: readonly BotPrInfo[];
+  /**
+   * Release commit of `version` (`findReleaseCommitFor`), when it has markers but no release
+   * tag. Other unfinished versions use their first marker's commit, like finalize does.
+   */
+  releaseCommit?: string;
 }
 
 export interface StatusData {
@@ -66,7 +78,17 @@ export interface StatusData {
    * release workflow on the base branch creates `tag` (spec 11.1 step 5). Absent otherwise.
    */
   baseline?: { version: string; tag: string };
-  unfinished: { version: string; shipped: string[]; missing: string[] }[];
+  /**
+   * Seen from each version's release commit: `shipped` has a marker on it, `missing` has no
+   * marker, `conflicts` are markers on another commit (they don't count as shipped).
+   */
+  unfinished: {
+    version: string;
+    releaseSha: string;
+    shipped: string[];
+    missing: string[];
+    conflicts: MarkerConflict[];
+  }[];
   manualTargets: ManualTargetStatus[];
   /** Commits that no pending changeset covers (none pending at all). */
   commitsWithoutChangeset: { since: string | null; commits: CommitInfo[] } | null;
@@ -106,12 +128,14 @@ export function computeStatus(input: StatusInput): StatusData {
   const last = highestVersion(reachable);
   const lastRelease = last === null ? null : { version: last, tag: releaseTag(config.tags, last) };
 
-  const auto = autoTargets(config);
-  const unfinished = unfinishedReleases(index).map((version) => ({
-    version,
-    shipped: auto.filter((t) => hasMarker(index, t, version)),
-    missing: auto.filter((t) => !hasMarker(index, t, version)),
-  }));
+  const unfinished = unfinishedReleases(index).map((version) => {
+    const releaseSha =
+      (version === input.version ? input.releaseCommit : undefined) ??
+      taggedVersionSha(input.tags, version, { partial: true }) ??
+      "";
+    const at = autoTargetsAt(input.tags, config, version, releaseSha);
+    return { version, releaseSha, ...at };
+  });
 
   // Not the branch: on the migration branch the baseline is still the base branch's to create.
   const baseline = maintenance
@@ -212,6 +236,11 @@ export function renderStatus(data: StatusData, host?: ForgeHost): string {
       lines.push(
         `  ${u.version}: shipped ${u.shipped.join(", ") || "nothing"}; missing ${u.missing.join(", ") || "nothing"}`,
       );
+      for (const c of u.conflicts) {
+        lines.push(
+          `    ${c.tag} points to ${c.sha ? c.sha.slice(0, 7) : "an unknown commit"}, not to the release commit ${u.releaseSha.slice(0, 7)}: ${c.target} didn't ship it (launchset never moves tags; delete the marker if nothing shipped from there)`,
+        );
+      }
     }
   }
   if (data.manualTargets.length > 0) {

@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   lstatSync,
@@ -15,6 +16,7 @@ import type { CliIo } from "../../src/cli/io.ts";
 import { LaunchsetError } from "../../src/core/errors.ts";
 import { GitHubError } from "../../src/forge/github/errors.ts";
 import { GitError } from "../../src/git/index.ts";
+import { shCheckout } from "../../src/templates/gitlab-child.ts";
 import { VerifyError } from "../../src/verify/types.ts";
 import { cloneRepo, setWritable } from "../git/helpers.ts";
 import { cli, fixtureRepo, xcconfig } from "./helpers.ts";
@@ -341,6 +343,59 @@ describe("a checkout whose .git the job's user can't write", () => {
       }
       // Nothing was written to the checkout's .git.
       expect(f.repo.git("tag", "--list", "launchset/*")).toBe("");
+    },
+  );
+
+  it.skipIf(process.getuid?.() === 0)(
+    "the child job checks out an older commit (a retry), then stamp and mark work there",
+    async () => {
+      const f = fixtureRepo();
+      const sha = f.repo.head();
+      const plan = (await cli(["plan", "--target", "ios"], { cwd: f.dir })).stdout;
+      // The pipeline runs at a later commit than the plan's (a retry of an unfinished release).
+      const later = f.repo.commit("Later work", { "ios/Version.xcconfig": xcconfig("1.5.0") });
+      const gitDir = join(f.dir, ".git");
+      setWritable(gitDir, false);
+      const saved = { GIT_DIR: process.env.GIT_DIR, GIT_WORK_TREE: process.env.GIT_WORK_TREE };
+      try {
+        // The generated line, under set -e like a GitLab job; what it exports reaches the
+        // job's later lines, here launchset itself.
+        const line = spawnSync(
+          "/bin/sh",
+          [
+            "-ec",
+            `${shCheckout(sha)}\necho "GIT_DIR=$GIT_DIR"; echo "GIT_WORK_TREE=$GIT_WORK_TREE"`,
+          ],
+          { cwd: f.dir, encoding: "utf8" },
+        );
+        expect(line.stderr).toBe("");
+        expect(line.status).toBe(0);
+        const exported = (name: string) =>
+          new RegExp(`^${name}=(.+)$`, "m").exec(line.stdout)?.[1] ?? "";
+        process.env.GIT_DIR = exported("GIT_DIR");
+        process.env.GIT_WORK_TREE = exported("GIT_WORK_TREE");
+        expect(process.env.GIT_DIR).not.toBe("");
+        expect(readFileSync(join(f.dir, "ios/Version.xcconfig"), "utf8")).toBe(xcconfig("1.4.0"));
+
+        const opts = { cwd: f.dir, env: { NO_COLOR: "1" } };
+        const stamp = await cli(["stamp", "--target", "ios", "--plan", plan], opts);
+        expect(stamp.stderr).not.toContain("error:");
+        expect(stamp.code).toBe(0);
+        const mark = await cli(["mark", "--target", "ios", "--plan", plan], opts);
+        expect(mark.stderr).toBe("");
+        expect(mark.code).toBe(0);
+        expect(f.repo.git("ls-remote", "--tags", "origin", "launchset/ios@1.4.0")).toBe(
+          `${sha}\trefs/tags/launchset/ios@1.4.0`,
+        );
+      } finally {
+        for (const [key, value] of Object.entries(saved)) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+        setWritable(gitDir, true);
+      }
+      // The clone's own HEAD stayed where the runner put it.
+      expect(f.repo.head()).toBe(later);
     },
   );
 

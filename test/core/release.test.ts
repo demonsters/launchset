@@ -72,7 +72,7 @@ describe("publish on push (9.3)", () => {
     const p = plan({
       version: "1.5.0",
       headIsReleaseCommit: true,
-      tags: tags(config, ["launchset/web@1.5.0", "launchset/docker-api@1.5.0"]),
+      tags: tags(config, [`launchset/web@1.5.0=${HEAD}`, `launchset/docker-api@1.5.0=${HEAD}`]),
     });
     expect(p.mode).toBe("publish");
     expect(p.matrix).toEqual(["android"]);
@@ -84,9 +84,9 @@ describe("publish on push (9.3)", () => {
         version: "1.5.0",
         headIsReleaseCommit: true,
         tags: tags(config, [
-          "launchset/web@1.5.0",
-          "launchset/docker-api@1.5.0",
-          "launchset/android@1.5.0",
+          `launchset/web@1.5.0=${HEAD}`,
+          `launchset/docker-api@1.5.0=${HEAD}`,
+          `launchset/android@1.5.0=${HEAD}`,
         ]),
       }),
     );
@@ -189,6 +189,60 @@ describe("publish on push (9.3)", () => {
       () => planRelease(releaseInput({ version: "1.5.0-alpha.1", headIsReleaseCommit: true })),
       "invalid-version",
     );
+  });
+});
+
+describe("markers on another commit than the release commit (2, 9.3)", () => {
+  const OTHER = "b".repeat(40);
+
+  it("refuses to publish (nothing is built) when a marker points to another commit", () => {
+    const error = expectError(
+      () =>
+        planRelease(
+          releaseInput({
+            version: "2.0.0",
+            headIsReleaseCommit: true,
+            tags: tags(config, ["v1.4.0", `launchset/web@2.0.0=${OTHER}`]),
+          }),
+        ),
+      "marker-conflict",
+    );
+    expect(error.message).toContain(
+      "can't publish 2.0.0: `launchset/web@2.0.0` points to `bbbbbbb`, not to the release commit `aaaaaaa` of 2.0.0",
+    );
+    expect(error.hint).toContain("launchset never moves tags");
+  });
+
+  it("refuses a retry the same way", () => {
+    expectError(
+      () =>
+        planRelease(
+          releaseInput({
+            event: { kind: "dispatch" },
+            version: "2.0.0",
+            releaseCommit: HEAD,
+            tags: tags(config, [`launchset/android@2.0.0=${HEAD}`, `launchset/web@2.0.0=${OTHER}`]),
+          }),
+        ),
+      "marker-conflict",
+    );
+  });
+
+  it("names the conflict in the push warning of an unfinished version", () => {
+    const decision = planRelease(
+      releaseInput({
+        version: "2.0.0",
+        releaseCommit: HEAD,
+        tags: tags(config, [
+          "v1.4.0",
+          `launchset/docker-api@2.0.0=${HEAD}`,
+          `launchset/web@2.0.0=${OTHER}`,
+        ]),
+      }),
+    );
+    expect(decision.plan.mode).toBe("none");
+    expect(decision.warnings[0]).toContain("2.0.0 is not released (missing `web` and `android`)");
+    expect(decision.warnings[1]).toContain("`launchset/web@2.0.0` points to `bbbbbbb`");
   });
 });
 

@@ -26,7 +26,7 @@ Every command writes a readable summary to the job summary.
 | `stamp` | Writes version and build number into a target's files in the checkout. Needs `target` and `plan`. Exports `LAUNCHSET_VERSION`, `LAUNCHSET_BUILD_NUMBER` and `LAUNCHSET_CHANNEL` to later steps. | None. |
 | `verify` | Checks the store, registry or npm for this version and build number. Needs `target` and `plan`. | None (credentials come from environment variables). |
 | `mark` | Creates the marker tag. Needs `target` and `plan`. | A GitHub App token. |
-| `finalize` | Creates the release tag and the GitHub Release when every auto target has a marker. Supersedes unfinished versions. Opens the changelog backport PR after a maintenance release. Needs `plan`. | A GitHub App token. |
+| `finalize` | Creates the release tag and the GitHub Release when every auto target has a marker on the release commit. Supersedes unfinished versions. Opens the changelog backport PR after a maintenance release. Needs `plan`. | A GitHub App token. |
 | `preview-plan` | Plans a preview or prerelease. On prerelease branches it reserves the tag. `target` may list targets (comma-separated). | A GitHub App token. |
 | `preview-comment` | The sticky PR comment, and the GitHub pre-release on prerelease branches. Needs `plan`. | A GitHub App token. Also set `GITHUB_TOKEN` in `env` to the default token so it can list the run's jobs. |
 | `add` | Writes a changeset: `bump` and `message`. Outputs `path`. Doesn't commit. | None. |

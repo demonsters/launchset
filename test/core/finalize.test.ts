@@ -30,7 +30,11 @@ const CHANGELOG = [
   "",
 ].join("\n");
 
-const ALL_150 = ["launchset/docker-api@1.5.0", "launchset/web@1.5.0", "launchset/android@1.5.0"];
+const ALL_150 = [
+  `launchset/docker-api@1.5.0=${HEAD}`,
+  `launchset/web@1.5.0=${HEAD}`,
+  `launchset/android@1.5.0=${HEAD}`,
+];
 
 const publishPlan = plan({
   version: "1.5.0",
@@ -78,14 +82,16 @@ describe("finalize publish (9.3)", () => {
   });
 
   it("lists a manual target that already shipped", () => {
-    const result = planFinalize(input({ tags: tags(config, [...ALL_150, "launchset/ios@1.5.0"]) }));
+    const result = planFinalize(
+      input({ tags: tags(config, [...ALL_150, `launchset/ios@1.5.0=${fakeSha("150")}`]) }),
+    );
     const release = result.actions.find((a) => a.kind === "create-release");
     if (release?.kind !== "create-release") throw new Error("expected a release");
     expect(release.body).toContain("- `ios`: shipped");
   });
 
   it("fails and lists the missing auto targets", () => {
-    const result = planFinalize(input({ tags: tags(config, ["launchset/web@1.5.0"]) }));
+    const result = planFinalize(input({ tags: tags(config, [`launchset/web@1.5.0=${HEAD}`]) }));
     expect(result.ok).toBe(false);
     expect(result.status).toBe("incomplete");
     expect(result.missing).toEqual(["docker-api", "android"]);
@@ -160,7 +166,11 @@ describe("finalize on a maintenance branch (9.5)", () => {
     headIsReleaseCommit: true,
     tags: tags(config, ["v1.4.0", "v1.5.0"]),
   });
-  const all141 = ["launchset/docker-api@1.4.1", "launchset/web@1.4.1", "launchset/android@1.4.1"];
+  const all141 = [
+    `launchset/docker-api@1.4.1=${HEAD}`,
+    `launchset/web@1.4.1=${HEAD}`,
+    `launchset/android@1.4.1=${HEAD}`,
+  ];
   const baseChangelog = [
     "# Changelog",
     "",
@@ -242,7 +252,11 @@ describe("finalize on a maintenance branch (9.5)", () => {
 describe("superseding (9.6)", () => {
   const sha140 = fakeSha("release-1.4.0");
   const p141 = plan({ version: "1.4.1", headIsReleaseCommit: true });
-  const all141 = ["launchset/docker-api@1.4.1", "launchset/web@1.4.1", "launchset/android@1.4.1"];
+  const all141 = [
+    `launchset/docker-api@1.4.1=${HEAD}`,
+    `launchset/web@1.4.1=${HEAD}`,
+    `launchset/android@1.4.1=${HEAD}`,
+  ];
   const partialTags = [
     `launchset/web@1.4.0=${sha140}`,
     // Manual targets are ignored by superseding.
@@ -287,7 +301,7 @@ describe("superseding (9.6)", () => {
     const result = planFinalize(
       input({
         plan: p141,
-        tags: tags(config, [...partialTags, "launchset/web@1.4.1"]),
+        tags: tags(config, [...partialTags, `launchset/web@1.4.1=${HEAD}`]),
         unfinished: [{ version: "1.4.0", sha: sha140 }],
       }),
     );
@@ -388,7 +402,11 @@ describe("finalize ship (9.8)", () => {
 
   it("updates the manual targets list when the marker exists, never creating tags", () => {
     const result = planFinalize(
-      input({ plan: shipPlan, tags: tags(config, ["v1.5.0", "launchset/ios@1.5.0"]), releases }),
+      input({
+        plan: shipPlan,
+        tags: tags(config, ["v1.5.0", `launchset/ios@1.5.0=${fakeSha("150")}`]),
+        releases,
+      }),
     );
     expect(result.ok).toBe(true);
     expect(result.status).toBe("shipped");
@@ -405,7 +423,7 @@ describe("finalize ship (9.8)", () => {
     const again = planFinalize(
       input({
         plan: shipPlan,
-        tags: tags(config, ["v1.5.0", "launchset/ios@1.5.0"]),
+        tags: tags(config, ["v1.5.0", `launchset/ios@1.5.0=${fakeSha("150")}`]),
         releases: new Map([
           ["v1.5.0", { id: 9, name: "v1.5.0", body: update.body, prerelease: false }],
         ]),
@@ -429,7 +447,10 @@ describe("finalize ship (9.8)", () => {
 
   it("creates the Release when the version has none (e.g. a baseline tag)", () => {
     const result = planFinalize(
-      input({ plan: shipPlan, tags: tags(config, ["v1.5.0", "launchset/ios@1.5.0"]) }),
+      input({
+        plan: shipPlan,
+        tags: tags(config, ["v1.5.0", `launchset/ios@1.5.0=${fakeSha("150")}`]),
+      }),
     );
     const create = result.actions[0];
     if (create?.kind !== "create-release") throw new Error("expected a release");
@@ -448,10 +469,10 @@ describe("planFinalize guards", () => {
 
 describe("review regressions: finalize", () => {
   const sha140 = fakeSha("release-1.4.0");
-  const all = (v: string) => [
-    `launchset/docker-api@${v}=${sha140}`,
-    `launchset/web@${v}=${sha140}`,
-    `launchset/android@${v}=${sha140}`,
+  const all = (v: string, sha = v === "1.4.0" ? sha140 : HEAD) => [
+    `launchset/docker-api@${v}=${sha}`,
+    `launchset/web@${v}=${sha}`,
+    `launchset/android@${v}=${sha}`,
   ];
   const p141 = plan({ version: "1.4.1", headIsReleaseCommit: true, tags: tags(config, []) });
 
@@ -476,9 +497,9 @@ describe("review regressions: finalize", () => {
         plan: low,
         tags: tags(config, [
           "v1.6.0",
-          "launchset/docker-api@1.5.1",
-          "launchset/web@1.5.1",
-          "launchset/android@1.5.1",
+          `launchset/docker-api@1.5.1=${HEAD}`,
+          `launchset/web@1.5.1=${HEAD}`,
+          `launchset/android@1.5.1=${HEAD}`,
         ]),
       }),
     );
@@ -491,7 +512,7 @@ describe("review regressions: finalize", () => {
     const result = planFinalize(
       input({
         plan: p141,
-        tags: tags(config, [...all("1.4.0"), "launchset/web@1.4.1"]),
+        tags: tags(config, [...all("1.4.0"), `launchset/web@1.4.1=${HEAD}`]),
         unfinished: [{ version: "1.4.0", sha: sha140 }],
       }),
     );
@@ -586,7 +607,7 @@ describe("review regressions: finalize", () => {
       input({
         config: cfg,
         plan: ship,
-        tags: tags(cfg, ["v1.4.0", "launchset/ios@1.4.0"]),
+        tags: tags(cfg, ["v1.4.0", `launchset/ios@1.4.0=${ship.releaseSha}`]),
         changelog: CHANGELOG,
       }),
     );
@@ -595,6 +616,93 @@ describe("review regressions: finalize", () => {
     expect(parseManualTargets(create.body)).toEqual([
       { target: "ios", shipped: true, buildNumber: null, date: "2026-11-18" },
     ]);
+  });
+});
+
+describe("markers on another commit (2, 9.3)", () => {
+  const OTHER = "b".repeat(40);
+  const sha140 = fakeSha("release-1.4.0");
+
+  it("doesn't count a marker on another commit as shipped, and never creates the release tag", () => {
+    const result = planFinalize(
+      input({
+        tags: tags(config, [
+          "v1.4.0",
+          `launchset/docker-api@1.5.0=${HEAD}`,
+          `launchset/web@1.5.0=${OTHER}`,
+          `launchset/android@1.5.0=${HEAD}`,
+        ]),
+      }),
+    );
+    expect(result.ok).toBe(false);
+    expect(result.status).toBe("incomplete");
+    expect(result.missing).toEqual([]);
+    expect(result.conflicts).toEqual([{ target: "web", tag: "launchset/web@1.5.0", sha: OTHER }]);
+    expect(result.actions).toEqual([]);
+    expect(result.failures[0]).toContain(
+      "v1.5.0 is not released: `launchset/web@1.5.0` points to `bbbbbbb`, not to the release commit `aaaaaaa` of 1.5.0, so `web` didn't ship that commit.",
+    );
+    expect(result.failures[0]).toContain("launchset never moves tags.");
+    expect(result.failures[0]).toContain("`git push origin :refs/tags/launchset/web@1.5.0`");
+  });
+
+  it("reports a conflict and missing targets separately", () => {
+    const result = planFinalize(
+      input({ tags: tags(config, ["v1.4.0", `launchset/web@1.5.0=${OTHER}`]) }),
+    );
+    expect(result.ok).toBe(false);
+    expect(result.missing).toEqual(["docker-api", "android"]);
+    expect(result.conflicts.map((c) => c.target)).toEqual(["web"]);
+    expect(result.failures).toHaveLength(2);
+    expect(result.failures[1]).toContain("have no marker for 1.5.0 yet");
+  });
+
+  it("supersedes an older version whose markers split over two commits instead of releasing it", () => {
+    const result = planFinalize(
+      input({
+        plan: plan({ version: "1.4.1", headIsReleaseCommit: true }),
+        tags: tags(config, [
+          `launchset/docker-api@1.4.0=${sha140}`,
+          `launchset/web@1.4.0=${sha140}`,
+          `launchset/android@1.4.0=${OTHER}`,
+          `launchset/docker-api@1.4.1=${HEAD}`,
+          `launchset/web@1.4.1=${HEAD}`,
+          `launchset/android@1.4.1=${HEAD}`,
+        ]),
+        unfinished: [{ version: "1.4.0", sha: sha140 }],
+      }),
+    );
+    expect(result.completed).toEqual([]);
+    expect(result.superseded).toEqual([
+      {
+        version: "1.4.0",
+        tag: "launchset/partial/1.4.0",
+        shipped: ["docker-api", "web"],
+        missing: ["android"],
+      },
+    ]);
+    expect(result.actions.some((a) => "tag" in a && a.tag === "v1.4.0")).toBe(false);
+    expect(result.warnings.join("\n")).toContain(
+      "`launchset/android@1.4.0` points to `bbbbbbb`, not to the release commit",
+    );
+  });
+
+  it("ship: a manual target's marker on another commit than the release tag's didn't ship this run", () => {
+    const shipPlan = plan({
+      event: { kind: "dispatch", target: "ios" },
+      tags: tags(config, [`v1.4.0=${sha140}`]),
+    });
+    const result = planFinalize(
+      input({
+        plan: shipPlan,
+        tags: tags(config, [`v1.4.0=${sha140}`, `launchset/ios@1.4.0=${OTHER}`]),
+      }),
+    );
+    expect(result.ok).toBe(false);
+    expect(result.status).toBe("not-shipped");
+    expect(result.missing).toEqual([]);
+    expect(result.conflicts).toEqual([{ target: "ios", tag: "launchset/ios@1.4.0", sha: OTHER }]);
+    expect(result.actions).toEqual([]);
   });
 });
 

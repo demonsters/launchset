@@ -188,6 +188,22 @@ async function firstParentCandidates(
 }
 
 /** True when the root version at `sha` differs from its first parent's (or `sha` is a root). */
+/**
+ * True when `sha` is the commit that brought the root version to `version`: it has that
+ * version, and its first parent doesn't. A marker on any other commit isn't on the release
+ * commit.
+ */
+export async function introducesVersion(
+  git: Git,
+  sha: string,
+  version: string,
+  readVersion: ReadVersion,
+): Promise<boolean> {
+  if ((await readVersion(sha)) !== version) return false;
+  const [firstParent] = await git.parents(sha);
+  return firstParent === undefined || (await readVersion(firstParent)) !== version;
+}
+
 async function isVersionChange(
   sha: string,
   firstParent: string | undefined,

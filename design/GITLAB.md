@@ -229,9 +229,13 @@ Renderers, written by `init` (phase 5): `renderGitLabCi()` in `src/templates/git
 
   Every launchset line is its own script item: GitLab runs them with `set -e`, which ignores a
   failure on the left of `&&`. When the plan's release-sha isn't the pipeline's commit (a retry
-  of an unfinished release, a merged results pipeline), every child job first runs
-  `git checkout --quiet --detach <release-sha>` with `GIT_DEPTH: "0"`; otherwise build jobs keep
-  the project's clone depth. Nothing to build (release-pr, none, a skipped preview): the child is
+  of an unfinished release, a merged results pipeline), every child job first checks out
+  `<release-sha>` with `GIT_DEPTH: "0"`; otherwise build jobs keep the project's clone depth. A
+  build job does it in a `before_script` of its own, before the user's (`!reference
+  [.launchset-<target>, before_script]`, or `default: before_script` copied in), when the image
+  has git, and again at the start of `script`. When `git checkout` can't write `.git`, the line
+  keeps HEAD and the index in a temporary linked-work-tree admin folder (`commondir` names
+  `.git`) and exports it as `GIT_DIR` with `GIT_WORK_TREE` (see DECISIONS.md). Nothing to build (release-pr, none, a skipped preview): the child is
   a single `launchset-nothing-to-build` job (busybox, `GIT_STRATEGY: none`) that echoes why.
   Before writing the child, launchset checks that the targets file defines `.launchset-<target>`
   with a `script` (or `extends`) for every target it builds, checks the `gitlab.include` files
@@ -522,7 +526,8 @@ Settled from the docs (docs.gitlab.com, November 2026):
 Still needs a real GitLab instance:
 
 - `include: local` + `extends` + `!reference [.launchset-<target>, script]` inside an
-  artifact-generated child (expected to work: includes merge before `!reference`).
+  artifact-generated child (expected to work: includes merge before `!reference`), and
+  `!reference [.launchset-<target>, before_script]` in a retry's build jobs.
 - Whether `launchset-release`'s dotenv variables reach child jobs through `needs: pipeline:`
   (harmless either way: launchset.sh is sourced after `stamp`).
 - That the skipped trigger job `launchset-preview` runs once the manual plan job is played (the

@@ -16,9 +16,11 @@ import { packageVersion } from "../init/package-files.ts";
 import {
   checkGitLabYaml,
   defaultCliSpec,
+  GitLabReference,
   INSTALL_LINES,
   installItems,
   POWERSHELL_INSTALL_LINES,
+  PS_CHECK,
   parseGitLabYaml,
   psChecked,
   psQuote,
@@ -39,6 +41,20 @@ export const PLAN_JOBS = {
   preview: "launchset-preview-plan",
 } as const;
 
+/**
+ * Where the `before_script` of a target's `.launchset-<target>` job comes from, as far as the
+ * targets file and the `gitlab.include` files show ({@link inspectTargetJobs}).
+ */
+export type BeforeScriptSource =
+  /** It has none. */
+  | { kind: "none" }
+  /** The job sets it, or a template it extends: `!reference [.launchset-<target>, before_script]`. */
+  | { kind: "job" }
+  /** `default: before_script` of an included file: its items, as YAML sequence items. */
+  | { kind: "default"; items: string[] }
+  /** Launchset can't tell (an `include` in the targets file, `inherit`, an unusual value). */
+  | { kind: "unknown"; why: string };
+
 /** What the child pipeline needs to know about one target (from the config and targets file). */
 export interface ChildTarget {
   /** The runner's shell (`gitlab.shell`), default `sh`. */
@@ -50,6 +66,12 @@ export interface ChildTarget {
    * sets `interruptible: false`: preview jobs keep it. Release jobs are never interruptible.
    */
   notInterruptible?: boolean;
+  /**
+   * Where the job's `before_script` comes from. When the job checks out another commit and
+   * this is known, the job gets a `before_script` of its own that checks it out first and then
+   * runs the user's. Default `unknown`: the checkout is the first line of `script`.
+   */
+  beforeScript?: BeforeScriptSource;
 }
 
 export interface ChildPipelineInput {
@@ -90,6 +112,8 @@ export function targetJobName(target: string): string {
   return `.launchset-${target}`;
 }
 
+const UNKNOWN_SOURCE: BeforeScriptSource = { kind: "unknown", why: "not inspected" };
+
 /** A sequence item of one script line. */
 const item = (line: string) => `- ${yamlScalar(line)}`;
 
@@ -120,8 +144,13 @@ function describe(input: ChildPipelineInput): string {
   return `the release of ${plan.version} (${targets})`;
 }
 
-/** The plan's commit, when the jobs must check it out first (it isn't the pipeline's commit). */
-function checkoutSha(input: ChildPipelineInput): string | undefined {
+/**
+ * The plan's commit, when the jobs must check it out first (it isn't the pipeline's commit, a
+ * retry of an unfinished release or a merged results pipeline).
+ */
+export function checkoutSha(
+  input: Pick<ChildPipelineInput, "plan" | "currentSha">,
+): string | undefined {
   const sha = input.plan?.releaseSha;
   if (!sha || !input.currentSha || sha === input.currentSha) return undefined;
   if (!/^[0-9a-f]{7,64}$/i.test(sha)) {
@@ -135,6 +164,8 @@ function checkoutSha(input: ChildPipelineInput): string | undefined {
 /** launchset's lines of a build job, in the runner's shell. */
 interface ShellLines {
   cd: string;
+  /** Check out `sha` unless HEAD is there; with `ifGit`, only when the image has git. */
+  checkout(sha: string, options?: { ifGit?: boolean }): string;
   install: readonly string[];
   /** A launchset (or git) command that fails the job when it fails. */
   run(command: string): string;
@@ -147,8 +178,93 @@ interface ShellLines {
   alreadyPublished(mark: string): string;
 }
 
+/** What the checkout lines print when they keep HEAD and the index in a folder of their own. */
+const ownGitDirNote = (dir: string) =>
+  `launchset: this job's user can't write .git (the runner cloned it as another user), so HEAD and the index of this checkout are in GIT_DIR=${dir}. For a step that runs git in another repository (a git dependency, fastlane match), unset GIT_DIR and GIT_WORK_TREE in that step.`;
+
+/**
+ * What a failed `git checkout` says when it can't write `.git` (the fallback's case). Any other
+ * failure (a local change it would overwrite, a missing commit, a post-checkout hook) stops
+ * the job with checkout's own message.
+ */
+const NOT_WRITABLE_WORDS = [
+  "Permission denied",
+  "Read-only file system",
+  "Operation not permitted",
+];
+
+/**
+ * sh: check out `sha` unless HEAD is there. A runner may clone as root while the image runs as
+ * another user (`cimg/android`), and then `git checkout` can't write `.git`. HEAD and the index
+ * then go to a folder of the job's own: the admin folder of a linked work tree, whose
+ * `commondir` names the real `.git` (its objects, refs and config). It is exported as
+ * `GIT_DIR` with `GIT_WORK_TREE` for the rest of the job, so launchset and the build see the
+ * commit. `read-tree -m -u` switches the work tree like checkout does (a local change it would
+ * overwrite stops it), without the ref updates checkout makes in the shared `.git`. The index
+ * copy keeps the clone's file stats, so unchanged files aren't read again.
+ */
+export function shCheckout(sha: string, options: { ifGit?: boolean } = {}): string {
+  const fallback = [
+    'launchset_git="$(mktemp -d)"',
+    '(cd "$(git rev-parse --git-common-dir)" && pwd) > "$launchset_git/commondir"',
+    'git rev-parse HEAD > "$launchset_git/HEAD"',
+    '{ cp "$(git rev-parse --git-path index)" "$launchset_git/index" 2>/dev/null || :; }',
+    'launchset_top="$(git rev-parse --show-toplevel)"',
+    'export GIT_DIR="$launchset_git" GIT_WORK_TREE="$launchset_top"',
+    '{ [ -f "$GIT_DIR/index" ] || git read-tree HEAD; }',
+    "git update-index -q --refresh",
+    `git read-tree -m -u HEAD ${sha}`,
+    `git rev-parse --verify '${sha}^{commit}' > "$GIT_DIR/HEAD.new"`,
+    'mv "$GIT_DIR/HEAD.new" "$GIT_DIR/HEAD"',
+    `echo "${ownGitDirNote("$GIT_DIR")}"`,
+  ].join(" && ");
+  // In before_script, only once git works here: the image may get git, or trust the checkout
+  // (`safe.directory`), from the user's before_script; script checks out again then.
+  const hasGit = options.ifGit
+    ? "command -v git >/dev/null 2>&1 && git rev-parse --git-dir >/dev/null 2>&1 && "
+    : "";
+  const notWritable = NOT_WRITABLE_WORDS.map((w) => `*"${w}"*`).join("|");
+  // `|| exit`: set -e doesn't stop at a failure inside an && list, so the group would fail
+  // quietly and the job would go on at the pipeline's commit.
+  return `if ${hasGit}[ "$(git rev-parse HEAD)" != ${sha} ]; then if ! launchset_out="$(git checkout --quiet --detach ${sha} 2>&1)"; then case "$launchset_out" in ${notWritable}) { ${fallback}; } || exit $? ;; *) printf '%s\\n' "$launchset_out" >&2; exit 1 ;; esac; fi; fi`;
+}
+
+/**
+ * {@link shCheckout} in PowerShell. `git checkout` runs in `try` with its own success flag:
+ * Windows PowerShell turns its stderr into a terminating error (`$ErrorActionPreference` is
+ * `Stop` in GitLab jobs), and `$LASTEXITCODE` isn't set then. Files are written by content
+ * (UTF-8 without BOM), so the copies are writable whatever the originals' attributes.
+ */
+export function psCheckout(sha: string, options: { ifGit?: boolean } = {}): string {
+  const file = (name: string) => `(Join-Path $launchsetGit '${name}')`;
+  const fallback = [
+    '$launchsetGit = Join-Path ([IO.Path]::GetTempPath()) "launchset-git-$([guid]::NewGuid())"',
+    "New-Item -ItemType Directory -Path $launchsetGit | Out-Null",
+    `[IO.File]::WriteAllText(${file("commondir")}, (Resolve-Path -LiteralPath "$(git rev-parse --git-common-dir)").Path + "\`n")`,
+    `[IO.File]::WriteAllText(${file("HEAD")}, "$(git rev-parse HEAD)\`n")`,
+    '$launchsetIndex = "$(git rev-parse --git-path index)"',
+    `if (Test-Path -LiteralPath $launchsetIndex) { [IO.File]::WriteAllBytes(${file("index")}, [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $launchsetIndex).Path)) }`,
+    '$env:GIT_WORK_TREE = "$(git rev-parse --show-toplevel)"',
+    "$env:GIT_DIR = $launchsetGit",
+    `if (-not (Test-Path -LiteralPath ${file("index")})) { ${psChecked("git read-tree HEAD")} }`,
+    psChecked("git update-index -q --refresh"),
+    psChecked(`git read-tree -m -u HEAD ${sha}`),
+    `$launchsetHead = "$(git rev-parse --verify '${sha}^{commit}')"`,
+    PS_CHECK,
+    `[IO.File]::WriteAllText(${file("HEAD")}, "$launchsetHead\`n")`,
+    `Write-Output "${ownGitDirNote("$launchsetGit")}"`,
+  ].join("; ");
+  // `try`: Windows PowerShell turns a native command's stderr into a terminating error.
+  const hasGit = options.ifGit
+    ? "(Get-Command git -ErrorAction SilentlyContinue) -and $(try { git rev-parse --git-dir 2>$null | Out-Null; $LASTEXITCODE -eq 0 } catch { $false }) -and "
+    : "";
+  const notWritable = NOT_WRITABLE_WORDS.join("|");
+  return `if (${hasGit}"$(git rev-parse HEAD)" -ne '${sha}') { $launchsetMoved = $false; $launchsetOut = ''; try { $launchsetOut = (git checkout --quiet --detach ${sha} 2>&1 | Out-String); $launchsetMoved = $LASTEXITCODE -eq 0 } catch { $launchsetOut = "$_" }; if (-not $launchsetMoved) { if ($launchsetOut -match '${notWritable}') { ${fallback} } else { [Console]::Error.WriteLine($launchsetOut); exit 1 } } }`;
+}
+
 const SH_LINES: ShellLines = {
   cd: 'cd "$CI_PROJECT_DIR"',
+  checkout: shCheckout,
   install: INSTALL_LINES,
   run: (command) => command,
   load: ". ./launchset.sh",
@@ -164,6 +280,7 @@ const SH_LINES: ShellLines = {
  */
 const POWERSHELL_LINES: ShellLines = {
   cd: "Set-Location -LiteralPath $env:CI_PROJECT_DIR",
+  checkout: psCheckout,
   install: POWERSHELL_INSTALL_LINES,
   run: psChecked,
   load: ". ./launchset.ps1",
@@ -177,13 +294,48 @@ function shellLines(shell: GitLabShell | undefined): ShellLines {
   return shell === "powershell" ? POWERSHELL_LINES : SH_LINES;
 }
 
-function checkoutLines(sha: string | undefined, lines: ShellLines = SH_LINES): string[] {
+function checkoutLines(
+  sha: string | undefined,
+  lines: ShellLines = SH_LINES,
+  afterBeforeScript = false,
+): string[] {
   if (!sha) return [];
   return [
     "# The plan builds another commit than this pipeline's (a retry of an unfinished release, or",
-    "# a merged results pipeline): check it out first.",
-    item(lines.run(`git checkout --quiet --detach ${sha}`)),
+    afterBeforeScript
+      ? "# a merged results pipeline): check it out now if before_script couldn't (no git before yours)."
+      : "# a merged results pipeline): check it out first.",
+    item(lines.checkout(sha)),
   ];
+}
+
+/**
+ * The build job's own `before_script` when it checks out another commit and the user's
+ * `before_script` is known: check the commit out first (when the image has git: it may come
+ * from the user's `before_script`), so the user's `before_script` (installing dependencies, say)
+ * already sees it. Empty otherwise: the job keeps the `before_script` it inherits.
+ */
+function beforeScript(
+  target: string,
+  sha: string | undefined,
+  source: BeforeScriptSource,
+  lines: ShellLines,
+): string {
+  if (!sha || source.kind === "unknown") return "";
+  const own = [
+    item(lines.cd),
+    "# The plan builds another commit than this pipeline's: check it out before your before_script.",
+    item(lines.checkout(sha, { ifGit: true })),
+  ];
+  if (source.kind === "job") {
+    own.push(
+      "# Your before_script.",
+      `- !reference [${yamlFlowScalar(targetJobName(target))}, before_script]`,
+    );
+  } else if (source.kind === "default") {
+    own.push("# Your before_script (default: in an included file).", ...source.items);
+  }
+  return ["before_script:", ...own.map((line) => `  ${line}`)].join("\n");
 }
 
 /** `needs` entries for the targets this one comes after (`after`), with their artifacts. */
@@ -227,7 +379,7 @@ function buildJob(
   const script = [
     item(sh.cd),
     ...sh.install.map(item),
-    ...checkoutLines(sha, sh),
+    ...checkoutLines(sha, sh, (options.beforeScript ?? UNKNOWN_SOURCE).kind !== "unknown"),
     "# Writes the version and build number into the target's files (in this checkout only) and",
     "# sets LAUNCHSET_VERSION, LAUNCHSET_BUILD_NUMBER, LAUNCHSET_CHANNEL, ...",
     item(sh.run(command("stamp"))),
@@ -273,6 +425,7 @@ function buildJob(
         options.shell === "powershell"
           ? "# PowerShell (gitlab.shell): every native command checks $LASTEXITCODE, so a failure fails the job."
           : "",
+      before_script: beforeScript(target, sha, options.beforeScript ?? UNKNOWN_SOURCE, sh),
       script: script.join("\n"),
     },
     "child/build.yml",
@@ -573,23 +726,29 @@ export function inspectTargetJobs(input: TargetJobsInput): {
   warnings: string[];
   /** Targets whose job ends up `interruptible: false`. */
   notInterruptible: Set<string>;
+  /** Per target: where its job's `before_script` comes from. */
+  beforeScripts: Map<string, BeforeScriptSource>;
 } {
   const path = input.targetsPath ?? DEFAULT_TARGETS_FILE;
   const warnings = checkTargetsFile(input.targetsText, input.matrix, path);
   const notInterruptible = new Set<string>();
-  if (input.matrix.length === 0) return { warnings, notInterruptible };
+  const beforeScripts = new Map<string, BeforeScriptSource>();
+  if (input.matrix.length === 0) return { warnings, notInterruptible, beforeScripts };
   const jobs: Record<string, unknown> = {};
   let defaults: Record<string, unknown> = {};
+  // GitLab merges the files' keys: a job (or `default`) defined in two files gets the keys of
+  // both, the later file's winning per key.
   for (const file of input.includes ?? []) {
     const doc = checkTemplateFile(file.path, file.text);
-    Object.assign(jobs, doc);
-    if (isRecord(doc.default)) defaults = { ...defaults, ...doc.default };
+    mergeInto(jobs, doc);
+    if (isRecord(doc.default)) defaults = mergeInto({ ...defaults }, doc.default);
   }
   const targets = parseGitLabYaml(input.targetsText ?? "");
   if (isRecord(targets)) {
-    Object.assign(jobs, targets);
-    if (isRecord(targets.default)) defaults = { ...defaults, ...targets.default };
+    mergeInto(jobs, targets);
+    if (isRecord(targets.default)) defaults = mergeInto({ ...defaults }, targets.default);
   }
+  const targetsInclude = isRecord(targets) && "include" in targets;
   for (const target of input.matrix) {
     const name = targetJobName(target);
     const job = childJobName(input.kind, target);
@@ -601,6 +760,71 @@ export function inspectTargetJobs(input: TargetJobsInput): {
     }
     const interruptible = inherited(jobs, name, "interruptible")?.value ?? defaults.interruptible;
     if (interruptible === false) notInterruptible.add(target);
+    beforeScripts.set(target, beforeScriptSource(jobs, defaults, name, path, targetsInclude));
   }
-  return { warnings, notInterruptible };
+  return { warnings, notInterruptible, beforeScripts };
+}
+
+/** Deep-merge `from` into `into` as GitLab merges included files (lists are replaced). */
+function mergeInto(
+  into: Record<string, unknown>,
+  from: Record<string, unknown>,
+): Record<string, unknown> {
+  for (const [key, value] of Object.entries(from)) {
+    const old = into[key];
+    into[key] = isRecord(old) && isRecord(value) ? mergeInto({ ...old }, value) : value;
+  }
+  return into;
+}
+
+/**
+ * Where job `name`'s `before_script` comes from: the job or a template it extends, `default`
+ * (applied when the job has none, unless it sets `inherit`), or nowhere. Unknown when the
+ * targets file includes other files (they may set it), or `default`'s value isn't plain lines
+ * and `!reference` tags.
+ */
+function beforeScriptSource(
+  jobs: Record<string, unknown>,
+  defaults: Record<string, unknown>,
+  name: string,
+  path: string,
+  targetsInclude: boolean,
+): BeforeScriptSource {
+  if (inherited(jobs, name, "before_script")) return { kind: "job" };
+  if (targetsInclude) {
+    return { kind: "unknown", why: `${path} has an include, which may set it` };
+  }
+  const value = defaults.before_script;
+  if (value === undefined) return { kind: "none" };
+  if (inherited(jobs, name, "inherit")) {
+    return {
+      kind: "unknown",
+      why: `${name} sets inherit, so default: before_script may not apply`,
+    };
+  }
+  const items = scriptItems(value);
+  if (!items) return { kind: "unknown", why: "default: before_script has an unusual value" };
+  return { kind: "default", items };
+}
+
+/**
+ * A script value (a line, or a list of lines, `!reference` tags and nested lists of them) as
+ * YAML sequence items; undefined for anything else.
+ */
+function scriptItems(value: unknown, depth = 0): string[] | undefined {
+  if (typeof value === "string") return [`- ${yamlScalar(value)}`];
+  if (value instanceof GitLabReference) {
+    if (!value.path.every((part) => typeof part === "string")) return undefined;
+    return [
+      `- !reference [${value.path.map((part) => yamlFlowScalar(part as string)).join(", ")}]`,
+    ];
+  }
+  if (!Array.isArray(value) || depth > 1) return undefined;
+  const items: string[] = [];
+  for (const entry of value) {
+    const nested = scriptItems(entry, depth + 1);
+    if (!nested) return undefined;
+    items.push(...nested);
+  }
+  return items;
 }

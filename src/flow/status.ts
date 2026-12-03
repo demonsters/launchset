@@ -78,9 +78,18 @@ export async function status(
     ...(options.fetch !== undefined ? { fetch: options.fetch } : {}),
   });
   const wantBots = options.botPrs ?? context.forge !== undefined;
+  // An unfinished current version is shown as seen from its release commit (spec 2, 9.3).
+  const { index } = repo.tags;
+  const unfinished =
+    index.markers.has(repo.version) &&
+    !index.releases.has(repo.version) &&
+    !index.partials.has(repo.version);
+  const releaseCommit =
+    wantBots || unfinished
+      ? await findReleaseCommitFor(context, repo.tags, repo.version)
+      : undefined;
   let botPrs: StatusData["botPrs"] = [];
   if (wantBots) {
-    const releaseCommit = await findReleaseCommitFor(context, repo.tags, repo.version);
     botPrs = await botPrsSince(
       context,
       repo.branch,
@@ -97,6 +106,7 @@ export async function status(
     reachableReleases: repo.reachableReleases,
     commitsSinceRelease: repo.commitsSinceRelease,
     botPrs,
+    ...(unfinished && releaseCommit ? { releaseCommit } : {}),
   });
   let ok = true;
   const extra: string[] = [];

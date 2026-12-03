@@ -13,5 +13,6 @@
     LAUNCHSET_CLI: @@cli_spec@@
     @@git_depth@@
   @@shell_note@@
+  @@before_script@@
   script:
     @@script@@

@@ -12,10 +12,12 @@ import { type ForgeHost, forgeWords } from "./forge-links.ts";
 import { hostProfile } from "./hosts.ts";
 import {
   code,
+  describeMarkerConflicts,
   highestVersion,
   isoDay,
   joinWords,
   manualTargets,
+  markerConflictHint,
   plural,
   renderSummary,
   type TagSnapshot,
@@ -31,13 +33,14 @@ import {
 } from "./release-notes.ts";
 import {
   autoTargets,
-  hasMarker,
+  autoTargetsAt,
+  type MarkerConflict,
+  markerAt,
   markersFor,
-  missingAutoTargets,
   partialTag,
   releasesAfter,
   releaseTag,
-  versionTagShas,
+  taggedVersionSha,
 } from "./tags.ts";
 import type { Plan } from "./types.ts";
 import { isPlainVersion } from "./versions.ts";
@@ -145,6 +148,11 @@ export interface FinalizeResult {
   tag: string;
   /** Auto targets without a marker (`publish`), or the shipped target when unmarked (`ship`). */
   missing: string[];
+  /**
+   * Markers of this version on another commit than the plan's release commit: those targets
+   * didn't ship it, and the run fails (launchset never moves tags).
+   */
+  conflicts: MarkerConflict[];
   /** Older versions superseded by this run (spec 9.6). */
   superseded: SupersededVersion[];
   /** Older versions that turned out complete (every auto marker): released by this run. */
@@ -183,7 +191,7 @@ export function finalizeCandidates(
     if (![...targets].some((t) => auto.has(t))) continue;
     const partial = tags.index.partials.get(v);
     if (partial !== undefined && releasesWithTag?.has(partial)) continue;
-    const sha = versionTagShas(tags, v, { partial: true })[0];
+    const sha = taggedVersionSha(tags, v, { partial: true });
     if (sha !== undefined) candidates.push({ version: v, sha });
   }
   return candidates.sort((a, b) => semver.compare(a.version, b.version));
@@ -303,6 +311,10 @@ function finalizePublish(input: FinalizeInput): FinalizeResult {
   const notices: string[] = [];
   const changelogFile = config.changelog.file;
 
+  // Only markers on the release commit count: a marker of this version on another commit
+  // shipped that commit, not this one (spec 2, 9.3).
+  const own = autoTargetsAt(tags, config, version, plan.releaseSha);
+
   // A superseded version (partial tag) never gets a release tag (spec 9.6).
   const ownPartial = tags.index.partials.get(version);
   if (ownPartial !== undefined) {
@@ -311,7 +323,8 @@ function finalizePublish(input: FinalizeInput): FinalizeResult {
       status: "superseded",
       version,
       tag,
-      missing: missingAutoTargets(tags.index, config, version),
+      missing: own.missing,
+      conflicts: own.conflicts,
       superseded: [],
       completed: [],
       actions: [],
@@ -326,20 +339,29 @@ function finalizePublish(input: FinalizeInput): FinalizeResult {
     return result;
   }
 
-  const missing = missingAutoTargets(tags.index, config, version);
-  const complete = missing.length === 0;
+  const { missing, conflicts } = own;
+  const complete = missing.length === 0 && conflicts.length === 0;
 
   const auto = autoTargets(config);
   const older = [...(input.unfinished ?? [])]
     .filter((u) => isPlainVersion(u.version) && semver.lt(u.version, version))
     .filter((u) => !tags.index.releases.has(u.version))
     .sort((a, b) => semver.compare(a.version, b.version))
-    .map((u) => ({
-      ...u,
-      shipped: auto.filter((t) => hasMarker(tags.index, t, u.version)),
-      notShipped: auto.filter((t) => !hasMarker(tags.index, t, u.version)),
-      partial: tags.index.partials.has(u.version),
-    }));
+    .map((u) => {
+      // Like the current version: only markers on the old release commit count.
+      const at = autoTargetsAt(tags, config, u.version, u.sha);
+      if (at.conflicts.length > 0) {
+        warnings.push(
+          `${describeMarkerConflicts(at.conflicts, u.version, u.sha)} ${at.conflicts.length === 1 ? "It doesn't" : "They don't"} count as shipped for ${u.version}.`,
+        );
+      }
+      return {
+        ...u,
+        shipped: at.shipped,
+        notShipped: auto.filter((t) => !at.shipped.includes(t)),
+        partial: tags.index.partials.has(u.version),
+      };
+    });
   // Older versions with every auto marker (and no partial tag) are complete releases.
   const isComplete = (o: (typeof older)[number]) =>
     !o.partial && o.shipped.length > 0 && o.notShipped.length === 0;
@@ -393,9 +415,14 @@ function finalizePublish(input: FinalizeInput): FinalizeResult {
     }
   };
 
+  if (conflicts.length > 0) {
+    failures.push(
+      `${tag} is not released: ${describeMarkerConflicts(conflicts, version, plan.releaseSha)}\n\n${markerConflictHint(conflicts, version)}`,
+    );
+  }
   if (complete) {
     release(version, plan.releaseSha);
-  } else {
+  } else if (missing.length > 0) {
     failures.push(
       `${tag} is not released: ${plural(missing.length, "auto target")} ${missing.length === 1 ? "has" : "have"} no marker for ${version} yet: ${joinWords(missing.map(code))}.\n\nRe-run the failed build jobs, or start the release workflow by hand (workflow_dispatch without inputs) to retry. A newer release supersedes this one.`,
     );
@@ -453,6 +480,7 @@ function finalizePublish(input: FinalizeInput): FinalizeResult {
     version,
     tag,
     missing,
+    conflicts,
     superseded,
     completed,
     actions: [...tagActions, ...releaseActions, ...otherActions],
@@ -522,8 +550,15 @@ function finalizeShip(input: FinalizeInput): FinalizeResult {
   const failures: string[] = [];
   const warnings: string[] = [];
   const notices: string[] = [];
-  const marked = hasMarker(tags.index, target, version);
-  if (!marked) {
+  // The marker must point to the commit this run built (the release tag's), like in publish.
+  const state = markerAt(tags, target, version, plan.releaseSha);
+  const marked = state === "shipped";
+  const conflicts = typeof state === "object" ? [state] : [];
+  if (conflicts.length > 0) {
+    failures.push(
+      `${describeMarkerConflicts(conflicts, version, plan.releaseSha)}\n\n${markerConflictHint(conflicts, version)}`,
+    );
+  } else if (!marked) {
     failures.push(
       `${target} ${version} has no marker yet, so it didn't ship: the build job failed or didn't reach the mark step.\n\nFix the build and start the ship again (same target and version).`,
     );
@@ -578,7 +613,8 @@ function finalizeShip(input: FinalizeInput): FinalizeResult {
     status: marked ? "shipped" : "not-shipped",
     version,
     tag,
-    missing: marked ? [] : [target],
+    missing: state === "missing" ? [target] : [],
+    conflicts,
     superseded: [],
     completed: [],
     actions,
