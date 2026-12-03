@@ -207,6 +207,35 @@ describe("failures and re-runs", () => {
     expect(github.prs).toEqual([]);
   });
 
+  it("mark --version pushes no marker when the Release can't be read (GitHub, too)", async () => {
+    const project = setupProject();
+    const github = new FakeGitHub(project.remote);
+    github.failNext("GET", "/releases/tags/v1.4.0", { status: 401 });
+    await expect(
+      mark(await contextFor(project.repo), { target: "ios", version: "1.4.0" }),
+    ).rejects.toThrow(/401/);
+    expect(project.remoteTags().has("launchset/ios@1.4.0")).toBe(false);
+    expect(project.repo.git("tag", "--list", "launchset/ios@1.4.0")).toBe("");
+    // No token at all: also stopped before the push.
+    await expect(
+      mark(await contextFor(project.repo, { token: null }), { target: "ios", version: "1.4.0" }),
+    ).rejects.toMatchObject({ code: "no-github-token" });
+    expect(project.remoteTags().has("launchset/ios@1.4.0")).toBe(false);
+
+    // A Release write that fails after the push: the error says so, and a re-run finishes it.
+    github.failNext("POST", "/releases");
+    await expect(
+      mark(await contextFor(project.repo), { target: "ios", version: "1.4.0" }),
+    ).rejects.toMatchObject({
+      code: "release-update-failed",
+      message: expect.stringContaining("launchset/ios@1.4.0 was pushed at"),
+    });
+    expect(project.remoteTags().has("launchset/ios@1.4.0")).toBe(true);
+    const rerun = await mark(await contextFor(project.repo), { target: "ios", version: "1.4.0" });
+    expect(rerun.data.result).toBe("exists");
+    expect(github.release("v1.4.0")?.body).toContain("- `ios`: shipped 2026-11-18");
+  });
+
   it("a failed marker push leaves no local tag behind, and a re-run works", async () => {
     const project = setupProject();
     releaseCommit(project, "1.5.0", SECTION_150);

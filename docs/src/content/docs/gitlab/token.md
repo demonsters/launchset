@@ -88,3 +88,13 @@ Create a new token, update the `LAUNCHSET_TOKEN` variable, then revoke the old o
 ## Used by hand
 
 When you run GitLab-facing commands locally (`launchset mark`, `launchset hotfix`), pass the token with `--token`, or set `LAUNCHSET_TOKEN` or `GITLAB_TOKEN`. Pass `--repo group/project` or let launchset read the `origin` remote. A personal access token with the `api` and `write_repository` scopes works too.
+
+If you're logged in with [glab](https://gitlab.com/gitlab-org/cli), its OAuth token works as well, so you don't need a token of your own:
+
+```sh
+GITLAB_TOKEN=$(glab config get token) npx launchset mark --target ios --version 1.4.0 --build-number 217175105
+```
+
+launchset sends every token except `CI_JOB_TOKEN` as `Authorization: Bearer`, which GitLab accepts for OAuth tokens and access tokens alike. (launchset 1.4.0 and older sent `PRIVATE-TOKEN`, which GitLab rejects for OAuth tokens with a 401.) GitLab's OAuth tokens expire after two hours and glab renews its token as you use it, so read it fresh each time, as above, instead of saving it. Use it for commands you run by hand, not as `LAUNCHSET_TOKEN` in CI.
+
+`mark --version` looks up the release before it pushes the marker, so a rejected token stops it before anything changes. If the release update fails after the push, the error says the marker was pushed. Run the same `mark` command again with a working token: it finds the marker and only updates the release.

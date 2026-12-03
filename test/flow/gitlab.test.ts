@@ -18,6 +18,7 @@ import {
   BOT_USER,
   FakeGitLab,
   type GitLabProject,
+  GL_OAUTH_TOKEN,
   gitlabContext,
   mrEnv,
   pushEnv,
@@ -476,6 +477,87 @@ describe("release on GitLab", () => {
     expect(created[0]?.name).toBe("v1.5.0 (partial, superseded by v1.5.1)");
     expect(created[0]?.description).toMatch(/^> \[!warning\]\n> v1\.5\.0 was never fully released/);
     expect(result.lines.join("\n")).not.toContain("pre-release");
+  });
+});
+
+describe("mark --version: a manual target shipped by hand", () => {
+  const MANUAL = {
+    targets: {
+      web: { type: "web" },
+      ios: {
+        type: "ios",
+        source: { kind: "xcconfig", file: "ios/Version.xcconfig" },
+        release: "manual",
+      },
+    },
+  };
+  const MARKER = "launchset/ios@1.4.0";
+
+  /** v1.4.0 released with its GitLab release; a checkout at it, and the env of a hand run. */
+  async function shippedByHand(token?: string) {
+    const p = await project({ config: MANUAL });
+    const sha = p.repo.head();
+    const gitlab = new FakeGitLab();
+    gitlab.releases.push({
+      tag_name: "v1.4.0",
+      name: "v1.4.0",
+      description: "## 1.4.0\n\n- First release.\n",
+    });
+    const checkout = runnerCheckout(p, sha);
+    const env = pushEnv("main", sha, token ? { LAUNCHSET_TOKEN: token } : {});
+    const run = async () =>
+      mark(await gitlabContext(checkout, env), { target: "ios", version: "1.4.0", buildNumber: 7 });
+    return { p, sha, gitlab, checkout, run };
+  }
+
+  it("pushes nothing when the release can't be read (a 401 before the push)", async () => {
+    const { p, gitlab, checkout, run } = await shippedByHand();
+    gitlab.failNext("GET", "/releases/v1.4.0", 401);
+    const error = await run().catch((e: unknown) => e);
+    expect(error).toMatchObject({
+      message: expect.stringMatching(
+        /^GitLab API GET \/projects\/acme%2Fapp\/releases\/v1\.4\.0 failed \(401\)/,
+      ),
+      hint: expect.stringContaining("glab config get token"),
+    });
+    expect(p.remoteTags().has(MARKER)).toBe(false);
+    expect(checkout.git("tag", "--list", MARKER)).toBe("");
+    expect(p.pushes()).toEqual([]);
+    expect(gitlab.callsTo("PUT", "/releases")).toEqual([]);
+  });
+
+  it("says the marker was pushed when the release update fails, and a re-run finishes it", async () => {
+    const { p, sha, gitlab, run } = await shippedByHand();
+    gitlab.failNext("PUT", "/releases/v1.4.0", 500);
+    const error = await run().catch((e: unknown) => e);
+    expect(error).toMatchObject({
+      code: "release-update-failed",
+      message: expect.stringMatching(
+        new RegExp(
+          `^${MARKER} was pushed at ${sha.slice(0, 7)}, but updating the v1\\.4\\.0 GitLab release failed: GitLab API PUT`,
+        ),
+      ),
+      hint: expect.stringContaining(
+        "Run `launchset mark --target ios --version 1.4.0 --build-number 7` again to finish, with a working token",
+      ),
+    });
+    expect(p.remoteTags().get(MARKER)).toBe(sha);
+    expect(gitlab.release("v1.4.0")?.description).not.toContain("`ios`");
+
+    const rerun = await run();
+    expect(rerun.data.result).toBe("exists");
+    expect(rerun.lines[0]).toBe(`${MARKER} already exists at ${sha.slice(0, 7)}`);
+    expect(gitlab.release("v1.4.0")?.description).toContain("- `ios`: shipped 2026-11-18, build 7");
+  });
+
+  it("works with an OAuth token (glab's), sent as Authorization: Bearer", async () => {
+    const { p, sha, gitlab, run } = await shippedByHand(GL_OAUTH_TOKEN);
+    const marked = await run();
+    expect(marked.data.result).toBe("created");
+    expect(p.remoteTags().get(MARKER)).toBe(sha);
+    expect(gitlab.release("v1.4.0")?.description).toContain("- `ios`: shipped 2026-11-18, build 7");
+    expect(gitlab.calls.length).toBeGreaterThan(0);
+    expect(gitlab.calls.every((c) => c.auth === "oauth" && !c.privateToken)).toBe(true);
   });
 });
 

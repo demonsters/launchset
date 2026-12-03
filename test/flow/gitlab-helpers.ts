@@ -4,8 +4,9 @@
  * token in the clone URL), the CI_* environment, and a stateful fake of the GitLab REST API on
  * msw (unhandled requests fail the test).
  *
- * The git server judges the first Authorization header only: `oauth2:<LAUNCHSET_TOKEN>` may
- * push, `gitlab-ci-token:<CI_JOB_TOKEN>` (the clone URL's credentials) may only read.
+ * The git server judges the first Authorization header only: `oauth2:<LAUNCHSET_TOKEN>` (or an
+ * OAuth token) may push, `gitlab-ci-token:<CI_JOB_TOKEN>` (the clone URL's credentials) may only
+ * read.
  */
 
 import { execFileSync, spawn } from "node:child_process";
@@ -23,6 +24,8 @@ export { NOW, server };
 
 /** LAUNCHSET_TOKEN: a project access token. */
 export const GL_TOKEN = "glpat-LaunchsetProjectToken";
+/** A user's OAuth token (glab's): the API takes it only as `Authorization: Bearer`. */
+export const GL_OAUTH_TOKEN = "glab-OAuthAccessToken";
 /** CI_JOB_TOKEN. */
 export const JOB_TOKEN = "glcbt-RunnerJobToken";
 export const SERVER = "https://gitlab.example.com";
@@ -95,7 +98,8 @@ export async function gitServer(root: string): Promise<GitServer> {
           : url.pathname.endsWith("/git-upload-pack")
             ? "upload-pack"
             : url.pathname);
-      const token = auth?.user === "oauth2" && auth.pass === GL_TOKEN;
+      const token =
+        auth?.user === "oauth2" && (auth.pass === GL_TOKEN || auth.pass === GL_OAUTH_TOKEN);
       const job = auth?.user === "gitlab-ci-token" && auth.pass === JOB_TOKEN;
       seen.push({ service, user: auth?.user ?? "", valid: token || job });
       if (!auth) {
@@ -381,8 +385,13 @@ export interface GlCall {
   method: string;
   /** Decoded path below the project (`/merge_requests/1/notes`), or the full path otherwise. */
   path: string;
-  /** `token` (PRIVATE-TOKEN), `job` (JOB-TOKEN) or `none`. */
-  auth: "token" | "job" | "none";
+  /**
+   * `token` (`Authorization: Bearer` with LAUNCHSET_TOKEN), `oauth` (the same with the OAuth
+   * token), `job` (JOB-TOKEN) or `none`.
+   */
+  auth: "token" | "oauth" | "job" | "none";
+  /** A `PRIVATE-TOKEN` header was sent (launchset never sends one). */
+  privateToken: boolean;
   body?: unknown;
 }
 
@@ -550,12 +559,15 @@ export class FakeGitLab {
       const path = raw.startsWith(projectPrefix)
         ? decodeURIComponent(raw.slice(projectPrefix.length))
         : decodeURIComponent(raw);
+      const bearer = request.headers.get("authorization");
       const auth: GlCall["auth"] =
-        request.headers.get("private-token") === GL_TOKEN
+        bearer === `Bearer ${GL_TOKEN}`
           ? "token"
-          : request.headers.get("job-token") === JOB_TOKEN
-            ? "job"
-            : "none";
+          : bearer === `Bearer ${GL_OAUTH_TOKEN}`
+            ? "oauth"
+            : request.headers.get("job-token") === JOB_TOKEN
+              ? "job"
+              : "none";
       const body =
         request.method === "GET"
           ? {}
@@ -567,6 +579,7 @@ export class FakeGitLab {
         method: request.method,
         path,
         auth,
+        privateToken: request.headers.has("private-token"),
         ...(request.method === "GET" ? {} : { body }),
       });
       if (auth === "none")

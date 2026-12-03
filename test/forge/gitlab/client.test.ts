@@ -716,7 +716,7 @@ describe("the preview sweep calls", () => {
     const posts: string[] = [];
     server.use(
       http.post(`${PROJECT}/merge_requests/1/pipelines`, ({ request }) => {
-        posts.push(request.headers.get("private-token") ?? "");
+        posts.push(request.headers.get("authorization") ?? "");
         return HttpResponse.json(pipeline(9, { status: "created" }), { status: 201 });
       }),
       http.post(`${PROJECT}/merge_requests/2/pipelines`, () =>
@@ -734,7 +734,7 @@ describe("the preview sweep calls", () => {
       status: "created",
       url: `${WEB}/-/pipelines/9`,
     });
-    expect(posts).toEqual([TOKEN]);
+    expect(posts).toEqual([`Bearer ${TOKEN}`]);
     const denied = await gl()
       .createMergeRequestPipeline(2)
       .catch((e: unknown) => e);
@@ -758,11 +758,12 @@ describe("the preview sweep calls", () => {
 });
 
 describe("errors and auth", () => {
-  it("sends PRIVATE-TOKEN, or JOB-TOKEN for a job token, and a User-Agent", async () => {
+  it("sends Authorization: Bearer, or JOB-TOKEN for a job token, never PRIVATE-TOKEN", async () => {
     const seen: Record<string, string | null>[] = [];
     server.use(
       http.get(`${PROJECT}/merge_requests/1`, ({ request }) => {
         seen.push({
+          authorization: request.headers.get("authorization"),
           private: request.headers.get("private-token"),
           job: request.headers.get("job-token"),
           agent: request.headers.get("user-agent"),
@@ -771,11 +772,33 @@ describe("errors and auth", () => {
       }),
     );
     await gl().getPr(1);
+    // An OAuth token (glab's) is a private token too: GitLab takes it only as a Bearer token.
+    await gl({ token: "oauth-access-token" }).getPr(1);
     await gl({ tokenKind: "job" }).getPr(1);
     expect(seen).toEqual([
-      { private: TOKEN, job: null, agent: "launchset" },
-      { private: null, job: TOKEN, agent: "launchset" },
+      { authorization: `Bearer ${TOKEN}`, private: null, job: null, agent: "launchset" },
+      { authorization: "Bearer oauth-access-token", private: null, job: null, agent: "launchset" },
+      { authorization: null, private: null, job: TOKEN, agent: "launchset" },
     ]);
+  });
+
+  it("keeps the token out of errors, and names OAuth tokens in the 401 hint", async () => {
+    server.use(
+      http.get(`${PROJECT}/merge_requests/1`, () =>
+        HttpResponse.json({ message: `401 Unauthorized: bad token ${TOKEN}` }, { status: 401 }),
+      ),
+    );
+    const error = await gl()
+      .getPr(1)
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(GitLabError);
+    const { message, hint } = error as GitLabError;
+    expect(message).toBe(
+      "GitLab API GET /projects/acme%2Fsub%2Fapp/merge_requests/1 failed (401): 401 Unauthorized: bad token ***",
+    );
+    expect(hint).toContain("The token is invalid or expired.");
+    expect(hint).toContain("glab config get token");
+    expect(`${message}${hint}`).not.toContain(TOKEN);
   });
 
   it("uses a self-managed API URL and server URL for links", async () => {

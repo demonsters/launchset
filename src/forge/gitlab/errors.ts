@@ -57,7 +57,7 @@ function hintFor(
     case 401:
       return job
         ? "CI_JOB_TOKEN was rejected (the job may have finished). Set LAUNCHSET_TOKEN to a project or group access token."
-        : "The token is invalid or expired. LAUNCHSET_TOKEN must be a valid project or group access token with the `api` scope.";
+        : "The token is invalid or expired. LAUNCHSET_TOKEN must be a valid project or group access token with the `api` scope. For commands you run by hand, such as `launchset mark`, your own OAuth token works too: GITLAB_TOKEN=$(glab config get token).";
     case 403:
       if (job) {
         return "CI_JOB_TOKEN can't do this (it can only read merge requests and notes). Set LAUNCHSET_TOKEN to a project or group access token.";

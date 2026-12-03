@@ -4,15 +4,21 @@
  * the commit of `v{version}` and the GitHub Release's "Manual targets" list is updated.
  */
 
-import { LaunchsetError } from "../core/errors.ts";
-import { planFinalize } from "../core/finalize.ts";
+import { describeError, LaunchsetError } from "../core/errors.ts";
+import { type FinalizeResult, planFinalize } from "../core/finalize.ts";
 import { forgeWords } from "../core/forge-links.ts";
 import { DEFAULT_HOST } from "../core/hosts.ts";
 import { planTarget } from "../core/outputs.ts";
-import { normalizeVersionInput, renderSummary, unknownTarget } from "../core/plan-common.ts";
+import {
+  normalizeVersionInput,
+  renderSummary,
+  snapshotTags,
+  unknownTarget,
+} from "../core/plan-common.ts";
 import { buildShipPlan } from "../core/release.ts";
 import { isReleased, markerTag, releaseTag } from "../core/tags.ts";
 import type { Plan } from "../core/types.ts";
+import type { Forge } from "../forge/types.ts";
 import { type FlowContext, type FlowResult, requireForge } from "./context.ts";
 import { type ExecutedAction, executeFinalizeActions, existingReleases } from "./finalize.ts";
 import { changelogFilePath, readTagSnapshot, syncTags, tryResolveBranch } from "./gather.ts";
@@ -100,40 +106,25 @@ export async function mark(
     byHand = true;
   }
 
+  // A manual target marked by hand also updates its release. Everything that can fail without
+  // changing anything (the token, the release lookup) runs before the marker is pushed: a run
+  // that can't update the release must not leave a marker behind that says "shipped".
+  const releaseUpdate =
+    byHand && target.release === "manual"
+      ? await planReleaseUpdate(context, { target: target.name, version, marker, sha, options })
+      : undefined;
+
   const result = await ensureTag(context, marker, sha);
   const releaseUpdates: ExecutedAction[] = [];
   let releaseNote = "";
-  if (byHand && target.release === "manual") {
-    const { releaseName } = forgeWords(context.host);
-    const forge = requireForge(context, `Updating the ${releaseName} of a hand-shipped target`);
-    const tags = await readTagSnapshot(context);
-    const tag = releaseTag(config.tags, version);
-    // The plan `ship` would have made, with the build number that shipped.
-    const plan = buildShipPlan(
-      {
-        config,
-        branch: (await tryResolveBranch(context)) ?? config.baseBranch,
-        tags,
-        now: context.now,
-        ...(context.run ? { run: context.run } : {}),
-        ...(context.repository ? { repository: context.repository } : {}),
-        ...(context.host !== DEFAULT_HOST ? { host: context.host } : {}),
-      },
-      target.name,
-      version,
-      { buildNumber: options.buildNumber ?? null },
-    );
-    const changelogPath = await changelogFilePath(context);
-    const finalized = planFinalize({
-      config,
-      plan,
-      tags,
-      changelog: (await context.git.showFile(sha, changelogPath)) ?? null,
-      releases: await existingReleases(forge, [tag]),
-      now: context.now,
-      host: context.host,
-    });
-    const { executed } = await executeFinalizeActions(context, forge, finalized.actions);
+  if (releaseUpdate) {
+    const { forge, finalized, tag, releaseName } = releaseUpdate;
+    let executed: ExecutedAction[];
+    try {
+      ({ executed } = await executeFinalizeActions(context, forge, finalized.actions));
+    } catch (error) {
+      throw releaseUpdateFailed(error, { marker, sha, tag, version, releaseName, result, options });
+    }
     releaseUpdates.push(...executed);
     releaseNote =
       executed.length > 0
@@ -160,4 +151,90 @@ export async function mark(
     ],
     data: { target: options.target, version, marker, sha, result, releaseUpdates },
   };
+}
+
+interface ReleaseUpdate {
+  forge: Forge;
+  finalized: FinalizeResult;
+  tag: string;
+  releaseName: string;
+}
+
+/**
+ * The release update of a manual target shipped by hand: the plan `ship` would have made, with
+ * the build number that shipped, finalized against the tags as they will be once the marker is
+ * pushed. Only reads (the forge and the release lookup), so it runs before the push.
+ */
+async function planReleaseUpdate(
+  context: FlowContext,
+  input: { target: string; version: string; marker: string; sha: string; options: MarkOptions },
+): Promise<ReleaseUpdate> {
+  const { config } = context;
+  const { target, version, marker, sha, options } = input;
+  const { releaseName } = forgeWords(context.host);
+  const forge = requireForge(context, `Updating the ${releaseName} of a hand-shipped target`);
+  const refs = await context.git.tags();
+  // ensureTag fails on a marker at another commit, so the marker as it will be is at `sha`.
+  const tags = snapshotTags(
+    refs.some((r) => r.name === marker) ? refs : [...refs, { name: marker, sha }],
+    config,
+  );
+  const tag = releaseTag(config.tags, version);
+  const plan = buildShipPlan(
+    {
+      config,
+      branch: (await tryResolveBranch(context)) ?? config.baseBranch,
+      tags,
+      now: context.now,
+      ...(context.run ? { run: context.run } : {}),
+      ...(context.repository ? { repository: context.repository } : {}),
+      ...(context.host !== DEFAULT_HOST ? { host: context.host } : {}),
+    },
+    target,
+    version,
+    { buildNumber: options.buildNumber ?? null },
+  );
+  const changelogPath = await changelogFilePath(context);
+  const finalized = planFinalize({
+    config,
+    plan,
+    tags,
+    changelog: (await context.git.showFile(sha, changelogPath)) ?? null,
+    releases: await existingReleases(forge, [tag]),
+    now: context.now,
+    host: context.host,
+  });
+  return { forge, finalized, tag, releaseName };
+}
+
+/** The release update failed after the marker was pushed: say so, and how to finish. */
+function releaseUpdateFailed(
+  error: unknown,
+  input: {
+    marker: string;
+    sha: string;
+    tag: string;
+    version: string;
+    releaseName: string;
+    result: TagResult;
+    options: MarkOptions;
+  },
+): LaunchsetError {
+  const { marker, sha, tag, version, releaseName, result, options } = input;
+  const { message, hint } = describeError(error);
+  const where = result === "created" ? "was pushed" : "already exists";
+  const command = [
+    "launchset mark",
+    `--target ${options.target}`,
+    `--version ${version}`,
+    ...(options.buildNumber != null ? [`--build-number ${options.buildNumber}`] : []),
+  ].join(" ");
+  return new LaunchsetError(
+    "release-update-failed",
+    `${marker} ${where} at ${sha.slice(0, 7)}, but updating the ${tag} ${releaseName} failed: ${message}`,
+    {
+      hint: `${hint ? `${hint}\n` : ""}Run \`${command}\` again to finish, with a working token if the token was the problem: the marker stays as it is and only the ${releaseName} is updated.`,
+      cause: error,
+    },
+  );
 }

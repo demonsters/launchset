@@ -152,6 +152,12 @@ No `LAUNCHSET_TOKEN` is available to the job (or `--token` locally). Add the CI/
 
 The token is invalid, expired or revoked. `LAUNCHSET_TOKEN` must be a valid project or group access token with the `api` scope. If the message says `CI_JOB_TOKEN was rejected`, there is no `LAUNCHSET_TOKEN` and the job token ended with its job.
 
+For commands you run by hand, such as `launchset mark`, your own OAuth token works too: `GITLAB_TOKEN=$(glab config get token)`. launchset 1.4.0 and older sent every token as `PRIVATE-TOKEN`, which GitLab rejects for OAuth tokens, so glab's token got a 401 there. Update launchset, or use a project, group or personal access token.
+
+### `mark` says the marker was pushed, but updating the release failed
+
+`mark --version` for a manual target pushes the marker tag, then updates the release's "Manual targets" list. It checks the token and reads the release first, so a bad token stops it before the push. When the release update itself fails after the push (the API was down, or the token may read releases but not write them), the marker is there but the release doesn't list the target yet. Run the same `mark` command again with a working token: it reports that the marker already exists and updates the release. On launchset 1.4.0 and older a token error could also leave the marker pushed, with only the API error shown. The same rerun fixes that.
+
 ### GitLab API 403
 
 The token needs the `api` scope and at least the Developer role (Maintainer to push to protected branches and tags). Check the scopes and the bot's role under Settings → Members. If the message says `CI_JOB_TOKEN can't do this`, the job fell back to the job token, which can only read merge requests and notes. Set `LAUNCHSET_TOKEN`.
